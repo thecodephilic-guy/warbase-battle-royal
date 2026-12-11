@@ -60,7 +60,7 @@ test('signed SDK matchmaking, duplicate-session rejection and realtime lobby lif
   assert.equal(listings.get(battle.roomId).metadata.mode, 'CONQUEST');
   const duplicate = new Client(endpoint); duplicate.auth.token = ticket.token;
   await assert.rejects(duplicate.joinById(battle.roomId, { protocol_version: 16, username: 'same-identity' }));
-  await assert.rejects(client.joinOrCreate('battle', { protocol_version: 16, username: 'quota', room: 'village-public' }));
+  await assert.rejects(client.joinOrCreate('battle', { protocol_version: 16, username: 'quota', room: 'canyon-public' }));
   assert.equal((await query({ name: 'battle' })).length, 1);
   const directory = buildRoomDirectory(await listLiveBattleRooms());
   assert.equal(directory.rooms.length, PLAYABLE_MAPS.length);

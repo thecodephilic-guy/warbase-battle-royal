@@ -8,7 +8,7 @@ extends RefCounted
 const DATA_DIR := "res://assets/data/maps/"
 const INDUSTRIAL_FALLBACK_PATH := "res://assets/data/industrial.json.gz"
 const Capsule := preload("res://scripts/net/CapsuleContact.gd")
-const PLAYABLE_MAPS: Array[String] = ["football", "industrial", "village", "dust2", "canyon", "military_base", "cosmodrome", "dam", "skyline"]
+const PLAYABLE_MAPS: Array[String] = ["football", "industrial", "canyon", "military_base", "cosmodrome", "dam", "skyline"]
 const NODE_STRIDE := 10
 const SWEEP_EPSILON := 0.0001
 

@@ -68,7 +68,7 @@ func run() -> void:
 	if int(Prediction.ray_cache_stats().size) != 1:
 		push_error("Vehicle ray cache did not record the first map query")
 		failures += 1
-	Geometry.set_map_override("village")
+	Geometry.set_map_override("canyon")
 	Prediction.ground_at(Vector3(0.0, 0.0, 0.0))
 	if int(Prediction.ray_cache_stats().size) != 1:
 		push_error("Vehicle ray cache retained queries after changing maps")

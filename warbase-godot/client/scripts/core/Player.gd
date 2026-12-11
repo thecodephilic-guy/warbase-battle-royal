@@ -64,7 +64,7 @@ func _ready() -> void:
 	camera.position = Vector3(0,0.25,2.2)
 	_drone_visual = load("res://scripts/drones/DroneVisual.gd").new()
 	add_child(_drone_visual)
-	_drone_visual.configure(true,GameState.weapon_id_for_index(GameState.starting_weapon_index()),GameState.selected_drone_chassis,"",GameState.selected_secondary)
+	_drone_visual.configure(true, GameState.weapon_id_for_index(GameState.starting_weapon_index()), GameState.selected_drone_chassis, "", GameState.selected_secondary, GameState.selected_tertiary)
 	_drone_visual.set_payload_visible(true)
 	_mask_local_drone_hardware(_drone_visual)
 	_drone_camera_shape = SphereShape3D.new()

@@ -11,8 +11,10 @@ float softbox(vec3 direction, vec3 center, vec2 size) {
 
 void sky() {
 	vec3 d = normalize(EYEDIR);
-	COLOR = vec3(0.10, 0.14, 0.18) * (0.72 + 0.28 * d.y);
-	COLOR += softbox(d, normalize(vec3(-0.62, 0.69, -0.38)), vec2(0.67, 0.28)) * vec3(2.8, 2.55, 2.28);
-	COLOR += softbox(d, normalize(vec3(0.74, 0.38, 0.48)), vec2(0.45, 0.13)) * vec3(0.91, 1.60, 2.38);
-	COLOR += softbox(d, normalize(vec3(0.18, 0.80, -0.58)), vec2(0.32, 0.19)) * vec3(0.83, 0.91, 1.0);
+	float horizon = smoothstep(-0.32, 0.58, d.y);
+	// Lower hemisphere blends smoothly into WarUI.BACKGROUND (#090d12 linear) so the 3D stage has no hard frame edge.
+	COLOR = mix(vec3(0.0028, 0.0045, 0.0072), vec3(0.032, 0.052, 0.072), horizon);
+	COLOR += softbox(d, normalize(vec3(-0.62, 0.69, -0.38)), vec2(0.67, 0.28)) * vec3(2.4, 2.2, 2.0);
+	COLOR += softbox(d, normalize(vec3(0.74, 0.38, 0.48)), vec2(0.45, 0.13)) * vec3(0.85, 1.50, 2.25);
+	COLOR += softbox(d, normalize(vec3(0.18, 0.80, -0.58)), vec2(0.32, 0.19)) * vec3(0.75, 0.85, 0.95);
 }

@@ -177,6 +177,7 @@ var _compass_ribbon: CompassRibbon
 var _missile_alert_box: PanelContainer
 var _missile_alert_label: Label
 var _missile_lock_timer := 0.0
+var _active_missile_threats := {} # missile_id: int -> Dictionary { "dist": int, "dir": Vector3, "timer": float }
 var _low_hull_alarm_timer := 0.0
 var _radio_chatter: RadioChatter
 var _ability_name_label: Label
@@ -185,10 +186,34 @@ var _ability_bar: ProgressBar
 
 var _hit_t := 0.0
 var _feed: Array = []
+var _radar_contacts: Array[Dictionary] = []
 var _damage_arcs: Array = []
 var _hurt_flash_t := 0.0
 var _low_hp_pulse := 0.0
 var _fps_timer := 0.0
+var _hud_canvas_t := 0.0
+var _cached_hp := -999
+var _cached_max_hp := -999
+var _cached_alt := -999
+var _cached_spd := -999
+var _cached_crosshair_key := ""
+var _scoreboard_timer := 0.0
+var _scoreboard_built := false
+var _sb_a_score_lbl: Label
+var _sb_b_score_lbl: Label
+var _sb_a_stats_lbl: Label
+var _sb_b_stats_lbl: Label
+var _sb_a_list: VBoxContainer
+var _sb_b_list: VBoxContainer
+var _sb_a_empty_lbl: Label
+var _sb_b_empty_lbl: Label
+var _sb_rows: Dictionary = {}
+var _sb_team_a_order: Array[String] = []
+var _sb_team_b_order: Array[String] = []
+var _sb_a_kills_cached := -1
+var _sb_b_kills_cached := -1
+var _sb_a_count_cached := -1
+var _sb_b_count_cached := -1
 
 class TacticalRadar extends Control:
 	var player_pos := Vector3.ZERO
@@ -208,7 +233,6 @@ class TacticalRadar extends Control:
 
 	func update_sweep(delta: float) -> void:
 		sweep_angle = fmod(sweep_angle + delta * 2.6, TAU)
-		queue_redraw()
 
 	func _draw() -> void:
 		var center := size * 0.5
@@ -404,7 +428,7 @@ class RadioChatter extends VBoxContainer:
 			var old: Label = _lines.pop_front()
 			if is_instance_valid(old):
 				old.queue_free()
-		var tw := create_tween()
+		var tw := lbl.create_tween()
 		tw.tween_interval(5.2)
 		tw.tween_property(lbl, "modulate:a", 0.0, 0.8)
 		tw.tween_callback(func() -> void:
@@ -412,6 +436,12 @@ class RadioChatter extends VBoxContainer:
 				_lines.erase(lbl)
 				lbl.queue_free()
 		)
+
+	func clear_messages() -> void:
+		for lbl in _lines:
+			if is_instance_valid(lbl):
+				lbl.queue_free()
+		_lines.clear()
 
 class DroneSensorReticle extends Control:
 	var readout := ""
@@ -587,6 +617,7 @@ func build() -> void:
 	_cinematic_lens.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_cinematic_lens.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_cinematic_lens.z_index = -9
+	_cinematic_lens.visible = GameState.graphics_quality == "ultra"
 	var lens_filter := ShaderMaterial.new()
 	lens_filter.shader = preload("res://scripts/ui/CinematicLens.gdshader")
 	_cinematic_lens.material = lens_filter
@@ -892,10 +923,12 @@ func build() -> void:
 	picture.custom_minimum_size = Vector2(132, 82)
 	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	killer_viewport = SubViewport.new()
+	killer_viewport.name = "KillerViewport"
 	killer_viewport.size = Vector2i(264, 164)
 	killer_viewport.own_world_3d = true
 	killer_viewport.transparent_bg = true
 	killer_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	picture.add_child(killer_viewport)
 	killer_card.add_child(picture)
 	picture.texture = killer_viewport.get_texture()
 	var camera := Camera3D.new()
@@ -1105,14 +1138,19 @@ func add_damage_indicator(rel_dir: Vector3) -> void:
 		damage_overlay.queue_redraw()
 
 func set_crosshair(spread_px: float, ads: float, on_enemy: bool = false) -> void:
-	var gap: float = 6.0 + spread_px * 2.5
-	gap *= (1.0 - ads * 0.7)
+	var q_gap := roundi((6.0 + spread_px * 2.5) * (1.0 - ads * 0.7) * 2.0)
+	var q_alpha := roundi(clampf(1.0 - ads * 1.5, 0.0, 1.0) * 50.0)
+	var key := "%d:%d:%d" % [q_gap, q_alpha, 1 if on_enemy else 0]
+	if key == _cached_crosshair_key:
+		return
+	_cached_crosshair_key = key
+	var gap: float = float(q_gap) * 0.5
 	cross_lines[0].position = Vector2(-1, -gap - 10)
 	cross_lines[1].position = Vector2(-1, gap)
 	cross_lines[2].position = Vector2(-gap - 10, -1)
 	cross_lines[3].position = Vector2(gap, -1)
 	# Smoothly fade out hipfire crosshair as weapon raises to sight (zero pop)
-	var alpha := clampf(1.0 - ads * 1.5, 0.0, 1.0)
+	var alpha := float(q_alpha) * 0.02
 	var vis := alpha > 0.01
 	var tint := WarUI.DANGER if on_enemy else Color.WHITE
 	tint.a = alpha
@@ -1155,32 +1193,72 @@ func flash_hitmarker(hit_type_or_kill: Variant = false, is_headshot: bool = fals
 			_hit_t = 0.18
 	hitmarker.modulate.a = 1.0
 
-func show_missile_lock(_id: int, dist: int, dir: Vector3) -> void:
-	_missile_lock_timer = 2.4
+func get_active_missile_threat_count() -> int:
+	return _active_missile_threats.size()
+
+func get_active_missile_threat(id: int) -> Dictionary:
+	return _active_missile_threats.get(id, {})
+
+func _update_missile_threat_display() -> void:
+	if _active_missile_threats.is_empty():
+		_missile_lock_timer = 0.0
+		if is_instance_valid(_missile_alert_box):
+			_missile_alert_box.visible = false
+		if is_instance_valid(_tactical_radar):
+			_tactical_radar.missile_threat = false
+			_tactical_radar.queue_redraw()
+		if is_instance_valid(_compass_ribbon):
+			_compass_ribbon.missile_warning = false
+			_compass_ribbon.queue_redraw()
+		return
+
+	# Recompute displayed threat from nearest active missile
+	var nearest_dist := 999999
+	var nearest_dir := Vector3.ZERO
+	var max_timer := 0.0
+	for m_id in _active_missile_threats:
+		var threat: Dictionary = _active_missile_threats[m_id]
+		var d: int = int(threat.get("dist", 999999))
+		if d < nearest_dist:
+			nearest_dist = d
+			nearest_dir = threat.get("dir", Vector3.ZERO)
+		var t: float = float(threat.get("timer", 0.0))
+		if t > max_timer:
+			max_timer = t
+
+	_missile_lock_timer = max_timer
 	if is_instance_valid(_missile_alert_box):
 		_missile_alert_box.visible = true
 		if is_instance_valid(_missile_alert_label):
-			_missile_alert_label.text = "⚠️ INBOUND MISSILE [%dM] · EVADE MANEUVERS ⚠️" % dist
+			var count: int = _active_missile_threats.size()
+			if count > 1:
+				_missile_alert_label.text = "⚠️ %d INBOUND MISSILES [NEAREST %dM] · EVADE MANEUVERS ⚠️" % [count, nearest_dist]
+			else:
+				_missile_alert_label.text = "⚠️ INBOUND MISSILE [%dM] · EVADE MANEUVERS ⚠️" % nearest_dist
 	if is_instance_valid(_tactical_radar):
 		_tactical_radar.missile_threat = true
-		_tactical_radar.missile_threat_dir = dir
-		_tactical_radar.missile_threat_dist = dist
+		_tactical_radar.missile_threat_dir = nearest_dir
+		_tactical_radar.missile_threat_dist = nearest_dist
 		_tactical_radar.queue_redraw()
 	if is_instance_valid(_compass_ribbon):
 		_compass_ribbon.missile_warning = true
-		_compass_ribbon.missile_dist = dist
+		_compass_ribbon.missile_dist = nearest_dist
 		_compass_ribbon.queue_redraw()
 
-func clear_missile_lock(_id: int = 0) -> void:
-	_missile_lock_timer = 0.0
-	if is_instance_valid(_missile_alert_box):
-		_missile_alert_box.visible = false
-	if is_instance_valid(_tactical_radar):
-		_tactical_radar.missile_threat = false
-		_tactical_radar.queue_redraw()
-	if is_instance_valid(_compass_ribbon):
-		_compass_ribbon.missile_warning = false
-		_compass_ribbon.queue_redraw()
+func show_missile_lock(id: int, dist: int, dir: Vector3) -> void:
+	_active_missile_threats[id] = {
+		"dist": dist,
+		"dir": dir,
+		"timer": 2.4
+	}
+	_update_missile_threat_display()
+
+func clear_missile_lock(id: int = 0) -> void:
+	if id <= 0:
+		_active_missile_threats.clear()
+	else:
+		_active_missile_threats.erase(id)
+	_update_missile_threat_display()
 
 func _armor_label_text(chassis: String, max_hp: int) -> String:
 	match chassis:
@@ -1191,10 +1269,17 @@ func _armor_label_text(chassis: String, max_hp: int) -> String:
 		_: return "VANGUARD  •  %d HP" % max_hp
 
 func set_health(h: int, max_h: int = -1) -> void:
+	var effective_max := max_h if max_h > 0 else int(health_bar.max_value)
+	if h == _cached_hp and effective_max == _cached_max_hp:
+		return
+	_cached_hp = h
+	_cached_max_hp = effective_max
 	if max_h > 0:
 		health_bar.max_value = max_h
 		if is_instance_valid(chassis_armor_label):
-			chassis_armor_label.text = _armor_label_text(GameState.selected_drone_chassis, max_h)
+			var armor_txt := _armor_label_text(GameState.selected_drone_chassis, max_h)
+			if chassis_armor_label.text != armor_txt:
+				chassis_armor_label.text = armor_txt
 	var max_val := maxf(1.0, float(health_bar.max_value))
 	health_label.text = str(h)
 	health_bar.value = h
@@ -1212,7 +1297,13 @@ func set_drone_mobility(chassis: String) -> void:
 
 func set_drone_telemetry(speed_mps: float, altitude: float) -> void:
 	if not is_instance_valid(drone_telemetry_label): return
-	drone_telemetry_label.text = "ALT  %4.1f m    /    SPD  %2.0f m/s" % [maxf(0.0, altitude), maxf(0.0, speed_mps)]
+	var q_alt := roundi(maxf(0.0, altitude) * 10.0)
+	var q_spd := roundi(maxf(0.0, speed_mps))
+	if q_alt == _cached_alt and q_spd == _cached_spd:
+		return
+	_cached_alt = q_alt
+	_cached_spd = q_spd
+	drone_telemetry_label.text = "ALT  %4.1f m    /    SPD  %2d m/s" % [float(q_alt) * 0.1, q_spd]
 
 func _build_payload_card(parent: VBoxContainer, key: String, _slot_name: String) -> Dictionary:
 	var panel := PanelContainer.new()
@@ -1319,7 +1410,7 @@ func set_drone_sensor(on: bool, thermal: bool = false, zoom: int = 2, meters: fl
 	_sensor_reticle.visible = on
 	_thermal_feed.visible = on and thermal
 	if is_instance_valid(_cinematic_lens):
-		_cinematic_lens.visible = not (on and thermal)
+		_cinematic_lens.visible = GameState.graphics_quality == "ultra" and not (on and thermal)
 	if not on: return
 	for line in cross_lines: line.visible = false
 	if is_instance_valid(cross_dot): cross_dot.visible = false
@@ -1335,12 +1426,15 @@ func set_drone_sensor(on: bool, thermal: bool = false, zoom: int = 2, meters: fl
 
 func update_player_header(p_name: String = "", team: String = "", mode: String = "") -> void:
 	if is_instance_valid(player_header_label):
-		var nm := p_name if not p_name.is_empty() else GameState.username
-		player_header_label.text = nm.to_upper()
+		var nm := (p_name if not p_name.is_empty() else GameState.username).to_upper()
+		if player_header_label.text != nm:
+			player_header_label.text = nm
 	if is_instance_valid(match_info_label):
 		var tm := team if not team.is_empty() else GameState.local_team
 		var md := mode if not mode.is_empty() else GameState.selected_mode
-		match_info_label.text = ("%s / %s" % [md, tm]) + "  •  " + GameState.time_label(GameState.selected_time)
+		var info := ("%s / %s" % [md, tm]) + "  •  " + GameState.time_label(GameState.selected_time)
+		if match_info_label.text != info:
+			match_info_label.text = info
 
 func show_elimination(killer: String, victim: String, weapon: String) -> void:
 	var weapon_tag := weapon.to_upper()
@@ -1356,7 +1450,7 @@ func show_killer_card(killer: String, weapon: String, chassis: String) -> void:
 	killer_detail.text = "ELIMINATED BY  " + killer.to_upper() + "\n" + weapon.to_upper() + "  •  " + chassis.to_upper() + " (" + str(GameState.max_health_for_chassis(valid_chassis)) + " HP CLASS)"
 	killer_drone.configure(false, weapon, valid_chassis)
 	killer_card.visible = true
-	killer_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	killer_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 
 func feed(text: String, color: Color = Color.WHITE) -> void:
 	var l := _mk_label(text, 14, color)
@@ -1369,7 +1463,7 @@ func feed(text: String, color: Color = Color.WHITE) -> void:
 		var old: Label = _feed.pop_front()
 		if is_instance_valid(old):
 			old.queue_free()
-	var tw := get_tree().create_tween()
+	var tw := l.create_tween()
 	tw.tween_interval(3.8)
 	tw.tween_property(l, "modulate:a", 0.0, 0.4)
 	tw.tween_callback(func() -> void:
@@ -1377,6 +1471,14 @@ func feed(text: String, color: Color = Color.WHITE) -> void:
 			l.queue_free()
 			_feed.erase(l)
 	)
+
+func clear_feed() -> void:
+	for l in _feed:
+		if is_instance_valid(l):
+			l.queue_free()
+	_feed.clear()
+	if is_instance_valid(_radio_chatter):
+		_radio_chatter.clear_messages()
 
 func post_radio_chatter(callsign: String, message: String, color_key: Variant = "cyan") -> void:
 	if not is_instance_valid(_radio_chatter):
@@ -1500,11 +1602,15 @@ func _update_redeploy_buttons() -> void:
 
 func set_dead(dead: bool, _secs: int) -> void:
 	if not dead:
+		if is_instance_valid(killer_viewport):
+			killer_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if is_instance_valid(killer_card): killer_card.hide()
 		close_drone_editor()
 		_hurt_flash_t = 0.0
 		if is_instance_valid(damage_overlay): damage_overlay.queue_redraw()
 	death_panel.visible = dead
 	if dead:
+		clear_missile_lock(0)
 		for line in cross_lines: line.hide()
 		if is_instance_valid(cross_dot): cross_dot.hide()
 
@@ -1515,66 +1621,46 @@ func _format_num(n: int) -> String:
 		return "%.1fK" % (float(n) / 1000.0)
 	return str(n)
 
-func _refresh_scoreboard(players: Dictionary, me: String) -> void:
-	for c in board_list.get_children():
-		board_list.remove_child(c)
-		c.queue_free()
+func _ensure_scoreboard_layout() -> void:
+	if _scoreboard_built:
+		return
+	_scoreboard_built = true
 
-	var team_a_rows: Array[Dictionary] = []
-	var team_b_rows: Array[Dictionary] = []
-	var team_a_kills := 0
-	var team_b_kills := 0
-
-	for pid in players.keys():
-		var p_val = players[pid]
-		var p: Dictionary = p_val.duplicate() if p_val is Dictionary else {}
-		p["id"] = str(pid)
-		var k := int(p.get("kills", 0))
-		var tm := String(p.get("team", "A"))
-		if tm == "B":
-			team_b_rows.append(p)
-			team_b_kills += k
-		else:
-			team_a_rows.append(p)
-			team_a_kills += k
-
-	var sort_by_kills := func(a: Dictionary, b: Dictionary) -> bool:
-		return int(a.get("kills", 0)) > int(b.get("kills", 0))
-
-	team_a_rows.sort_custom(sort_by_kills)
-	team_b_rows.sort_custom(sort_by_kills)
-
-	# Match Score Summary Banner
 	var score_banner := HBoxContainer.new()
 	score_banner.alignment = BoxContainer.ALIGNMENT_CENTER
 	score_banner.add_theme_constant_override("separation", 20)
-	
-	var a_score_lbl := _mk_label("TEAM A  %d" % team_a_kills, 15, WarUI.CYAN)
-	score_banner.add_child(a_score_lbl)
+
+	_sb_a_score_lbl = _mk_label("TEAM A  0", 15, WarUI.CYAN)
+	score_banner.add_child(_sb_a_score_lbl)
 	var vs_lbl := _mk_label("—  VS  —", 12, WarUI.MUTED)
 	score_banner.add_child(vs_lbl)
-	var b_score_lbl := _mk_label("%d  TEAM B" % team_b_kills, 15, Color(1.0, 0.4, 0.4))
-	score_banner.add_child(b_score_lbl)
+	_sb_b_score_lbl = _mk_label("0  TEAM B", 15, Color(1.0, 0.4, 0.4))
+	score_banner.add_child(_sb_b_score_lbl)
 	board_list.add_child(score_banner)
 
-	# Side-by-Side Team Columns
 	var teams_hbox := HBoxContainer.new()
 	teams_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	teams_hbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	teams_hbox.add_theme_constant_override("separation", 16)
 	board_list.add_child(teams_hbox)
 
-	var col_a := _build_team_column(team_a_rows, "TEAM A · VANGUARD", WarUI.CYAN, Color(0.04, 0.08, 0.12, 0.9), team_a_kills, me)
-	teams_hbox.add_child(col_a)
+	var col_a := _build_team_column_shell("TEAM A · VANGUARD", WarUI.CYAN, Color(0.04, 0.08, 0.12, 0.9))
+	_sb_a_stats_lbl = col_a["stats_lbl"]
+	_sb_a_list = col_a["list_vbox"]
+	_sb_a_empty_lbl = col_a["empty_lbl"]
+	teams_hbox.add_child(col_a["panel"])
 
-	var col_b := _build_team_column(team_b_rows, "TEAM B · RAIDER", Color(1.0, 0.4, 0.4), Color(0.12, 0.05, 0.05, 0.9), team_b_kills, me)
-	teams_hbox.add_child(col_b)
+	var col_b := _build_team_column_shell("TEAM B · RAIDER", Color(1.0, 0.4, 0.4), Color(0.12, 0.05, 0.05, 0.9))
+	_sb_b_stats_lbl = col_b["stats_lbl"]
+	_sb_b_list = col_b["list_vbox"]
+	_sb_b_empty_lbl = col_b["empty_lbl"]
+	teams_hbox.add_child(col_b["panel"])
 
-func _build_team_column(rows: Array[Dictionary], title: String, accent_color: Color, bg_color: Color, team_kills: int, me: String) -> Control:
+func _build_team_column_shell(title: String, accent_color: Color, bg_color: Color) -> Dictionary:
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	
+
 	var style := StyleBoxFlat.new()
 	style.bg_color = bg_color
 	style.border_width_left = 1
@@ -1607,7 +1693,7 @@ func _build_team_column(rows: Array[Dictionary], title: String, accent_color: Co
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(spacer)
 
-	var stats_lbl := _mk_label("%d ELIMS  ·  %d PILOTS" % [team_kills, rows.size()], 11, WarUI.MUTED)
+	var stats_lbl := _mk_label("0 ELIMS  ·  0 PILOTS", 11, WarUI.MUTED)
 	hdr.add_child(stats_lbl)
 
 	var col_hdr := HBoxContainer.new()
@@ -1647,51 +1733,185 @@ func _build_team_column(rows: Array[Dictionary], title: String, accent_color: Co
 	list_vbox.add_theme_constant_override("separation", 3)
 	scroll.add_child(list_vbox)
 
-	if rows.is_empty():
-		var empty_lbl := _mk_label("No pilots active", 11, WarUI.MUTED)
-		empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		list_vbox.add_child(empty_lbl)
-	else:
-		for p in rows:
-			var pid_str := String(p.get("id", ""))
-			var nm := String(p.get("name", pid_str))
-			if nm.is_empty() or nm == "?":
-				nm = pid_str
-			var is_me := (nm == me or pid_str == me)
-			var kills: int = int(p.get("kills", 0))
-			var deaths: int = int(p.get("deaths", 0))
-			var health_val: int = int(p.get("health", 0))
+	var empty_lbl := _mk_label("No pilots active", 11, WarUI.MUTED)
+	empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	list_vbox.add_child(empty_lbl)
 
-			var row := HBoxContainer.new()
-			row.custom_minimum_size.y = 26
-			
-			var name_col := WarUI.ACCENT if is_me else WarUI.TEXT
-			var display_name := ("[YOU] " + nm) if is_me else nm
-			var l_name := _mk_label(display_name, 12, name_col)
-			l_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			l_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			row.add_child(l_name)
+	return {
+		"panel": panel,
+		"stats_lbl": stats_lbl,
+		"list_vbox": list_vbox,
+		"empty_lbl": empty_lbl,
+	}
 
-			var l_k := _mk_label(str(kills), 12, WarUI.TEXT)
-			l_k.custom_minimum_size.x = 56
-			l_k.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			row.add_child(l_k)
+func _create_scoreboard_row() -> Dictionary:
+	var row := HBoxContainer.new()
+	row.custom_minimum_size.y = 26
 
-			var l_d := _mk_label(str(deaths), 12, WarUI.MUTED)
-			l_d.custom_minimum_size.x = 56
-			l_d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			row.add_child(l_d)
+	var l_name := _mk_label("", 12, WarUI.TEXT)
+	l_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	row.add_child(l_name)
 
-			var hp_text := "DOWN" if health_val <= 0 else (str(health_val) + "%")
-			var hp_col := Color("ff4444") if health_val <= 0 else (WarUI.SUCCESS if health_val > 50 else WarUI.ACCENT)
-			var l_hp := _mk_label(hp_text, 11, hp_col)
-			l_hp.custom_minimum_size.x = 56
-			l_hp.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-			row.add_child(l_hp)
+	var l_k := _mk_label("0", 12, WarUI.TEXT)
+	l_k.custom_minimum_size.x = 56
+	l_k.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	row.add_child(l_k)
 
-			list_vbox.add_child(row)
+	var l_d := _mk_label("0", 12, WarUI.MUTED)
+	l_d.custom_minimum_size.x = 56
+	l_d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	row.add_child(l_d)
 
-	return panel
+	var l_hp := _mk_label("100%", 11, WarUI.SUCCESS)
+	l_hp.custom_minimum_size.x = 56
+	l_hp.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(l_hp)
+
+	return {
+		"row": row,
+		"team": "",
+		"name_lbl": l_name,
+		"k_lbl": l_k,
+		"d_lbl": l_d,
+		"hp_lbl": l_hp,
+		"display_name": "",
+		"is_me": false,
+		"kills": -1,
+		"deaths": -1,
+		"health": -999,
+	}
+
+func _sync_team_rows(ids: Array[String], players: Dictionary, me: String, team: String, list_vbox: VBoxContainer, empty_lbl: Label, prev_order: Array[String]) -> bool:
+	var order_changed := ids.size() != prev_order.size()
+	if not order_changed:
+		for i in ids.size():
+			if ids[i] != prev_order[i]:
+				order_changed = true
+				break
+
+	for idx in ids.size():
+		var pid := ids[idx]
+		var p_val = players[pid]
+		var p: Dictionary = p_val if p_val is Dictionary else {}
+		var nm := String(p.get("name", pid))
+		if nm.is_empty() or nm == "?":
+			nm = pid
+		var is_me := (nm == me or pid == me)
+		var display_name := ("[YOU] " + nm) if is_me else nm
+		var kills := int(p.get("kills", 0))
+		var deaths := int(p.get("deaths", 0))
+		var health_val := int(p.get("health", 0))
+
+		var entry: Dictionary
+		var newly_attached := false
+		if _sb_rows.has(pid):
+			entry = _sb_rows[pid]
+			if entry["team"] != team:
+				var old_parent: Node = entry["row"].get_parent()
+				if old_parent != null:
+					old_parent.remove_child(entry["row"])
+				list_vbox.add_child(entry["row"])
+				entry["team"] = team
+				newly_attached = true
+		else:
+			entry = _create_scoreboard_row()
+			entry["team"] = team
+			_sb_rows[pid] = entry
+			list_vbox.add_child(entry["row"])
+			newly_attached = true
+
+		if entry["display_name"] != display_name or entry["is_me"] != is_me:
+			entry["display_name"] = display_name
+			entry["is_me"] = is_me
+			var l_name: Label = entry["name_lbl"]
+			l_name.text = display_name
+			l_name.add_theme_color_override("font_color", WarUI.ACCENT if is_me else WarUI.TEXT)
+
+		if entry["kills"] != kills:
+			entry["kills"] = kills
+			(entry["k_lbl"] as Label).text = str(kills)
+
+		if entry["deaths"] != deaths:
+			entry["deaths"] = deaths
+			(entry["d_lbl"] as Label).text = str(deaths)
+
+		if entry["health"] != health_val:
+			entry["health"] = health_val
+			var l_hp: Label = entry["hp_lbl"]
+			l_hp.text = "DOWN" if health_val <= 0 else (str(health_val) + "%")
+			l_hp.add_theme_color_override("font_color", Color("ff4444") if health_val <= 0 else (WarUI.SUCCESS if health_val > 50 else WarUI.ACCENT))
+
+		if order_changed or newly_attached:
+			list_vbox.move_child(entry["row"], idx)
+
+	empty_lbl.visible = ids.is_empty()
+	return order_changed
+
+func _refresh_scoreboard(players: Dictionary, me: String) -> void:
+	_ensure_scoreboard_layout()
+
+	var team_a_ids: Array[String] = []
+	var team_b_ids: Array[String] = []
+	var team_a_kills := 0
+	var team_b_kills := 0
+	var seen_ids := {}
+
+	for raw_pid in players.keys():
+		var pid := str(raw_pid)
+		seen_ids[pid] = true
+		var p_val = players[raw_pid]
+		var p: Dictionary = p_val if p_val is Dictionary else {}
+		var k := int(p.get("kills", 0))
+		var tm := String(p.get("team", "A"))
+		if tm == "B":
+			team_b_ids.append(pid)
+			team_b_kills += k
+		else:
+			team_a_ids.append(pid)
+			team_a_kills += k
+
+	var sort_by_kills := func(a: String, b: String) -> bool:
+		var pa = players[a] if players.has(a) else {}
+		var pb = players[b] if players.has(b) else {}
+		var ka := int(pa.get("kills", 0)) if pa is Dictionary else 0
+		var kb := int(pb.get("kills", 0)) if pb is Dictionary else 0
+		if ka != kb:
+			return ka > kb
+		return a < b
+
+	team_a_ids.sort_custom(sort_by_kills)
+	team_b_ids.sort_custom(sort_by_kills)
+
+	var departed: Array[String] = []
+	for pid in _sb_rows.keys():
+		if not seen_ids.has(pid):
+			departed.append(pid)
+	for pid in departed:
+		var entry: Dictionary = _sb_rows[pid]
+		var row: Control = entry["row"]
+		if is_instance_valid(row):
+			if row.get_parent() != null:
+				row.get_parent().remove_child(row)
+			row.queue_free()
+		_sb_rows.erase(pid)
+
+	if _sb_a_kills_cached != team_a_kills or _sb_a_count_cached != team_a_ids.size():
+		_sb_a_kills_cached = team_a_kills
+		_sb_a_count_cached = team_a_ids.size()
+		_sb_a_score_lbl.text = "TEAM A  %d" % team_a_kills
+		_sb_a_stats_lbl.text = "%d ELIMS  ·  %d PILOTS" % [team_a_kills, team_a_ids.size()]
+
+	if _sb_b_kills_cached != team_b_kills or _sb_b_count_cached != team_b_ids.size():
+		_sb_b_kills_cached = team_b_kills
+		_sb_b_count_cached = team_b_ids.size()
+		_sb_b_score_lbl.text = "%d  TEAM B" % team_b_kills
+		_sb_b_stats_lbl.text = "%d ELIMS  ·  %d PILOTS" % [team_b_kills, team_b_ids.size()]
+
+	if _sync_team_rows(team_a_ids, players, me, "A", _sb_a_list, _sb_a_empty_lbl, _sb_team_a_order):
+		_sb_team_a_order = team_a_ids
+	if _sync_team_rows(team_b_ids, players, me, "B", _sb_b_list, _sb_b_empty_lbl, _sb_team_b_order):
+		_sb_team_b_order = team_b_ids
 
 func _update_audit_telemetry() -> void:
 	if not is_instance_valid(_audit_lbl_frame):
@@ -1778,9 +1998,14 @@ func set_ping(ms: int) -> void:
 	ping_label.text = ("PING %dms" % ms) if ms > 0 else ""
 
 func _process(delta: float) -> void:
+	if not visible: return
 	update_player_header()
 	_update_ability_card()
 	if not death_panel.visible:
+		_hud_canvas_t += delta
+		var do_canvas_redraw := _hud_canvas_t >= 0.033
+		if do_canvas_redraw:
+			_hud_canvas_t = 0.0
 		var players := get_tree().get_nodes_in_group("local_player")
 		if not players.is_empty() and is_instance_valid(players[0]):
 			var lp = players[0]
@@ -1790,22 +2015,32 @@ func _process(delta: float) -> void:
 				_tactical_radar.player_pos = lp_pos
 				_tactical_radar.player_yaw = lp_yaw
 				_tactical_radar.update_sweep(delta)
-				var contacts: Array[Dictionary] = []
+				var contact_idx := 0
 				for rem in get_tree().get_nodes_in_group("remote_players"):
 					if is_instance_valid(rem) and not rem.get("dead"):
-						contacts.append({
-							"pos": rem.global_position,
-							"friendly": rem._is_friendly() if rem.has_method("_is_friendly") else false
-						})
-				_tactical_radar.contacts = contacts
-				_tactical_radar.queue_redraw()
+						var entry: Dictionary
+						if contact_idx < _radar_contacts.size():
+							entry = _radar_contacts[contact_idx]
+						else:
+							entry = {}
+							_radar_contacts.append(entry)
+						entry["pos"] = rem.global_position
+						entry["friendly"] = rem._is_friendly() if rem.has_method("_is_friendly") else false
+						contact_idx += 1
+				_radar_contacts.resize(contact_idx)
+				_tactical_radar.contacts = _radar_contacts
+				if do_canvas_redraw:
+					_tactical_radar.queue_redraw()
 			if is_instance_valid(_compass_ribbon):
 				_compass_ribbon.player_pos = lp_pos
 				_compass_ribbon.player_yaw = lp_yaw
 				if is_instance_valid(_tactical_radar):
 					_compass_ribbon.objectives = _tactical_radar.objectives
-				_compass_ribbon.queue_redraw()
-	equipment_label.text = "[G] %s ×%d" % [GameState.THROWABLES[GameState.selected_throwable]["name"], GameState.throwables_remaining]
+				if do_canvas_redraw:
+					_compass_ribbon.queue_redraw()
+	var eq_txt := "[G] %s ×%d" % [GameState.THROWABLES[GameState.selected_throwable]["name"], GameState.throwables_remaining]
+	if equipment_label.text != eq_txt:
+		equipment_label.text = eq_txt
 	_controls_hint.visible = not death_panel.visible and (not is_instance_valid(_sensor_reticle) or not _sensor_reticle.visible)
 	
 	if is_instance_valid(_missile_guidance_hud):
@@ -1817,13 +2052,23 @@ func _process(delta: float) -> void:
 		else:
 			_missile_guidance_hud.visible = false
 	
-	if _missile_lock_timer > 0.0:
-		_missile_lock_timer -= delta
-		if _missile_lock_timer <= 0.0:
-			clear_missile_lock()
-		elif is_instance_valid(_missile_alert_box):
+	if not _active_missile_threats.is_empty():
+		var expired_ids: Array[int] = []
+		for m_id in _active_missile_threats:
+			var threat: Dictionary = _active_missile_threats[m_id]
+			var t: float = float(threat.get("timer", 0.0)) - delta
+			threat["timer"] = t
+			if t <= 0.0:
+				expired_ids.append(int(m_id))
+		if not expired_ids.is_empty():
+			for m_id in expired_ids:
+				_active_missile_threats.erase(m_id)
+			_update_missile_threat_display()
+		elif is_instance_valid(_missile_alert_box) and _missile_alert_box.visible:
 			var pulse := sin(Time.get_ticks_msec() * 0.018) * 0.35 + 0.65
 			_missile_alert_box.modulate.a = pulse
+	elif _missile_lock_timer > 0.0:
+		_missile_lock_timer = 0.0
 	
 	# Real-time hardware and engine audit telemetry + live combat roster refresh while TAB is held
 	if is_instance_valid(board_panel) and board_panel.visible:
@@ -1831,6 +2076,9 @@ func _process(delta: float) -> void:
 		if _audit_timer <= 0.0:
 			_audit_timer = 0.25
 			_update_audit_telemetry()
+		_scoreboard_timer -= delta
+		if _scoreboard_timer <= 0.0:
+			_scoreboard_timer = 0.25
 			var scene = get_tree().current_scene
 			if scene and scene.has_method("get_full_scoreboard_roster"):
 				_refresh_scoreboard(scene.get_full_scoreboard_roster(), GameState.username)
@@ -1898,3 +2146,13 @@ func _update_ability_card() -> void:
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F3:
 		fps_label.visible = not fps_label.visible
+
+func _exit_tree() -> void:
+	clear_missile_lock(0)
+	clear_feed()
+	_radar_contacts.clear()
+	_sb_rows.clear()
+	_sb_team_a_order.clear()
+	_sb_team_b_order.clear()
+	if is_instance_valid(killer_viewport) and not killer_viewport.is_inside_tree():
+		killer_viewport.free()

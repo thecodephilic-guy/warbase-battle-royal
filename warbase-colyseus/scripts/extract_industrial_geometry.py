@@ -27,7 +27,7 @@ FIXTURE_CONTENT = {
         {"name": "warehouse_slide", "from": [-12, 0.8420999299399377, -10], "to": [-8, 0.8420999299399377, -6], "expected": [-9.076, 1.226, -5.962]},
     ],
 }
-PLAYABLE_MAPS = ("football", "industrial", "village", "arena", "dust2", "nuketown", "canyon", "military_base", "ghost_city", "cosmodrome", "dam", "skyline")
+PLAYABLE_MAPS = ("football", "industrial", "arena", "nuketown", "canyon", "military_base", "ghost_city", "cosmodrome", "dam", "skyline")
 
 
 def encode_map(name: str, entry: dict) -> tuple[bytes, dict]:

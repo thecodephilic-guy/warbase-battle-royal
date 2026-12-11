@@ -1,10 +1,20 @@
 import subprocess, sys, time, json, urllib.request, urllib.error
 
 D = ['docker', 'exec', 'portainer_docker_1', 'docker', '-H', 'unix:///data/docker.sock']
-IMAGE = 'warbase-colyseus:release-20261120-map-opt'
+IMAGE = 'warbase-colyseus:release-20261205-audit'
 CONTAINER_NAME = 'warbase-colyseus-candidate'
-BACKUP_NAME = 'warbase-colyseus-backup-pre-map-opt-20261120'
-STAGE_NAME = 'warbase-colyseus-stage-map-opt'
+BACKUP_NAME = 'warbase-colyseus-backup-pre-audit-20261205'
+STAGE_NAME = 'warbase-colyseus-stage-audit'
+
+def check_docker_access():
+    res = subprocess.run(D + ['info'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if res.returncode != 0:
+        if 'permission denied' in res.stdout.lower():
+            raise RuntimeError(
+                'Docker permission denied for user umbrel (likely reset by an UmbrelOS update).\n'
+                'Run once in your terminal: ssh umbrel@100.107.118.10 "sudo usermod -aG docker umbrel"'
+            )
+        raise RuntimeError(f"Docker preflight failed ({res.returncode}):\n{res.stdout}")
 
 def run(*args, check=True):
     res = subprocess.run(D + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -142,6 +152,8 @@ def promote():
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if cmd in ("stage", "promote", "rollback", "all"):
+        check_docker_access()
     if cmd == "stage":
         stage()
     elif cmd == "promote":

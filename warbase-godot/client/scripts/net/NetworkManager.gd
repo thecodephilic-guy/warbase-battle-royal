@@ -76,7 +76,7 @@ func send_reload(_weapon: String = "") -> void:
 func send_switch(_weapon_id: String) -> void:
 	pass
 
-func send_loadout(_primary: String, _secondary: String, _throwable: String) -> void:
+func send_loadout(_primary: String, _secondary: String, _throwable: String, _tertiary: String = "") -> void:
 	pass
 
 func send_respawn(_loadout: Dictionary = {}) -> void:

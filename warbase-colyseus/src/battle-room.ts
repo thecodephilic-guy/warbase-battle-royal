@@ -5,7 +5,7 @@ import { findOneRoomAvailable } from '@colyseus/core/MatchMaker';
 import { UniqueSessionPlugin } from 'colyseus/plugins/unique-session';
 import { BattleState, ObjectiveState, PlayerState, ProjectileState, VehicleState, GAME_PROTOCOL_VERSION, PRIVATE_VIEW_TAG } from './schema.js';
 import { Schema, StateView, defineTypes } from '@colyseus/schema';
-import { loadWorldGeometry, PLAYABLE_MAPS, type Vec3, type WorldGeometry } from './world-geometry.js';
+import { createTraceOutput, loadWorldGeometry, PLAYABLE_MAPS, type TraceOutput, type Vec3, type WorldGeometry } from './world-geometry.js';
 import { traceDroneHit, type DroneHit } from './drone-hitboxes.js';
 import { DRONE_MOBILITY_MODES, DRONE_SPAWN_OFFSET, stepDroneFlight } from './drone-flight.js';
 import { animationCodeForClip, REWIND_ANIMATION_CLIPS } from './presentation-animation.js';
@@ -19,6 +19,7 @@ import { anonymousJoinLimiter, canonicalizeUsername, gameMessageLimiter, roomCre
 import { incrementProcessOperation, newRoomOperationsMetrics, recordPhaseTiming, recordProcessTick, roomOperationsMetrics, serviceOperationsMetrics, PERF_TRACE_ENABLED, type RoomOperationsMetrics } from './operations-metrics.js';
 import { awardConquestKill, createConquestState, stepConquest, type ConquestState } from './conquest-simulation.js';
 import { getConfiguredBattleAdmission } from './admission.js';
+import { DynamicSpatialIndex } from './dynamic-spatial-index.js';
 
 class MoveInput extends Schema {
   move_x = 0; move_y = 0; move_z = 0; yaw = 0; pitch = 0; jump = 0; sprint = 0; crouch = 0; mobility_index = -1;
@@ -26,19 +27,62 @@ class MoveInput extends Schema {
 }
 defineTypes(MoveInput, { move_x: 'number', move_y: 'number', move_z: 'number', yaw: 'number', pitch: 'number', jump: 'number', sprint: 'number', crouch: 'number', vehicle_throttle: 'number', vehicle_steer: 'number', vehicle_brake: 'number', vehicle_gear: 'number', vehicle_index: 'number', vehicle_generation: 'number', mobility_index: 'number' });
 
-export const activeRooms = new Map<string, { id: string; room: string; name: string; map: string; mode: string; timeOfDay: string; clients: number; bots: number; maxClients: number }>();
-type JoinOptions = { protocol_version?: number; username?: string; room?: string; cid?: string; map?: string; map_name?: string; mode?: string; time_of_day?: string; timeOfDay?: string; name?: string };
+export const activeRooms = new Map<string, { id: string; room: string; name: string; map: string; mode: string; timeOfDay: string; clients: number; bots: number; maxClients: number; patchRateHz?: number }>();
+type JoinOptions = { protocol_version?: number; username?: string; room?: string; cid?: string; map?: string; map_name?: string; mode?: string; time_of_day?: string; timeOfDay?: string; name?: string; patchRateHz?: number; patch_rate_hz?: number };
 type RoomCreationAllowance = { allow(key: string, limit: number, windowMs: number, now?: number): boolean };
 type ValidRoomSettings = { requested: string; map: string; requestedMode: string; timeOfDay: string };
 type PlayerRuntime = { username: string; map: string; lastShotByWeapon: Record<string, number>; pendingHit: boolean; reloadUntil: number; spawnAt: number;
   ammoByWeapon: Record<string, number>; reserveByWeapon: Record<string, number>; animationStartedAt: number; pendingWeaponId: string; pendingShotId: number; protectedUntil: number;
-  grenadeLastThrow: number; grenadeLastRequestId: number; reloadToken: number; reloadTimer?: { clear(): void };
+  grenadeLastThrow: number; grenadeLastRequestId: number; smokeLastDeploy: number; reloadToken: number; reloadTimer?: { clear(): void };
   manualRedeploy: boolean;
+  emptyInputStreak: number;
+  jitterStepDebt: number;
   offhandReloads: Map<string, { clear(): void }>;
   fireSegment?: { o: Vec3; d: Vec3; range: number; shotId: number; seen: RewindView } };
 type Weapon = { damage: number; rpm: number; magazine: number; reloadMs: number; range: number; headshot: number; falloffStart: number; falloffEnd: number; minFraction: number; bodyFraction: number; missileSpeed?: number };
-type Missile = { id: number; owner: PlayerState; sessionId: string; weaponId: string; position: Vec3; direction: Vec3; remaining: number; speed: number; damage: number; trackedTarget?: string; decoyed?: boolean; };
+type Missile = {
+  id: number;
+  owner: PlayerState;
+  sessionId: string;
+  weaponId: string;
+  position: Vec3;
+  direction: Vec3;
+  remaining: number;
+  speed: number;
+  damage: number;
+  trackedTarget?: string;
+  warnedTarget?: string;
+  nextWarningAt: number;
+  decoyed?: boolean;
+};
+export const DEFAULT_MAX_PENDING_MOVEMENT_INPUTS = 10;
+const envMaxPending = parseInt(process.env.WARBASE_MAX_PENDING_INPUTS ?? '', 10);
+export const MAX_PENDING_MOVEMENT_INPUTS = Number.isFinite(envMaxPending) && envMaxPending >= 1 && envMaxPending <= 16 ? envMaxPending : DEFAULT_MAX_PENDING_MOVEMENT_INPUTS;
+const EMPTY_INPUT_JITTER_GRACE_TICKS = 8;
+const MAX_JITTER_CATCHUP_TICKS = 6;
+
+/**
+ * Resolves the server-owned patch frequency for live state broadcast.
+ * Operator configuration via WARBASE_PATCH_RATE_HZ strictly governs the room rate.
+ * Client-supplied join/create options cannot override server-owned load and A/B policy.
+ *
+ * Supported rates:
+ * - 20 Hz (default, 50 ms patchRate)
+ * - 30 Hz (experimental, 33 ms patchRate)
+ *
+ * Rejects non-digit trailing characters (e.g. "30garbage"), negative numbers, floats,
+ * and unsupported frequencies by strictly falling back to the 20 Hz baseline.
+ */
+export function resolveServerPatchRateHz(envValue?: string): number {
+  if (typeof envValue !== 'string') return 20;
+  const trimmed = envValue.trim();
+  if (!/^\d+$/.test(trimmed)) return 20;
+  const val = Number(trimmed);
+  return val === 30 ? 30 : 20;
+}
 type SmokeZone = { x: number; y: number; z: number; radius: number; expiresAt: number; owner: string; };
+const SMOKE_COOLDOWN_MS = 9500;
+const MAX_ACTIVE_SMOKE_ZONES = 16;
 const WEAPONS: Record<string, Weapon> = {
   ak47: { damage: 34, rpm: 600, magazine: 30, reloadMs: 2500, range: 90, headshot: 1.8, falloffStart: 20, falloffEnd: 90, minFraction: 0.6, bodyFraction: 0.84 },
   m4: { damage: 25, rpm: 750, magazine: 30, reloadMs: 2200, range: 90, headshot: 1.8, falloffStart: 20, falloffEnd: 90, minFraction: 0.6, bodyFraction: 0.84 },
@@ -53,6 +97,18 @@ const WEAPONS: Record<string, Weapon> = {
 };
 export const MAX_WEAPON_RANGE = Math.max(...Object.values(WEAPONS).map(weapon => weapon.range));
 const getWeapon = (weaponId: string): Weapon | undefined => Object.hasOwn(WEAPONS, weaponId) ? WEAPONS[weaponId] : undefined;
+
+function pointSegmentDistSq(px: number, py: number, pz: number, a: Vec3, b: Vec3): number {
+  const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+  const apx = px - a[0], apy = py - a[1], apz = pz - a[2];
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  if (lenSq < 1e-6) return apx * apx + apy * apy + apz * apz;
+  const t = Math.max(0, Math.min(1, (apx * abx + apy * aby + apz * abz) / lenSq));
+  const dx = a[0] + t * abx - px;
+  const dy = a[1] + t * aby - py;
+  const dz = a[2] + t * abz - pz;
+  return dx * dx + dy * dy + dz * dz;
+}
 const startingReserve = (weapon: Weapon): number => weapon.magazine * (weapon.missileSpeed ? 2 : 3);
 const clamp = (n: unknown, lo: number, hi: number): number => Number.isFinite(Number(n)) ? Math.max(lo, Math.min(hi, Number(n))) : 0;
 
@@ -124,6 +180,11 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
   private geometry!: WorldGeometry;
   private grenadeSimulation!: GrenadeSimulation;
   private readonly missiles = new Map<number, Missile>();
+  private readonly missileTraceOutput: TraceOutput = createTraceOutput();
+  private readonly dynamicSpatialIndex: DynamicSpatialIndex = new DynamicSpatialIndex();
+  private readonly missileCollisionCandidates: PlayerState[] = [];
+  private readonly missileGuidanceCandidates: PlayerState[] = [];
+  private readonly spatialEventRecipients: PlayerState[] = [];
   private nextMissileId = 0;
   private vehicleSimulation!: VehicleSimulation;
   private botSimulation!: BotSimulation;
@@ -210,8 +271,10 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     this.state.time_of_day = timeOfDay;
     if (requested.includes('-quick-')) this.seatReservationTimeout = 60;
     this.syncVehiclesToSchema();
-    activeRooms.set(this.roomId, { id: this.roomId, room: requested, name: (requested === `${map}-public` ? "Public Conquest" : String(options.name ?? "Custom Match")), map, mode: requestedMode, timeOfDay, clients: 0, bots: 0, maxClients: this.maxClients });
-    this.patchRate = 50;
+    const patchRateHz = resolveServerPatchRateHz(process.env.WARBASE_PATCH_RATE_HZ);
+    this.patchRate = Math.round(1000 / patchRateHz);
+    this.operations.patchRateHz = patchRateHz;
+    activeRooms.set(this.roomId, { id: this.roomId, room: requested, name: (requested === `${map}-public` ? "Public Conquest" : String(options.name ?? "Custom Match")), map, mode: requestedMode, timeOfDay, clients: 0, bots: 0, maxClients: this.maxClients, patchRateHz });
     this.rewind.attachAll(this.state.players, { fields: ['x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'pitch'], mode: 'snapshot', interpolate: 'linear' });
     this.rewind.attachAll(this.state.players, { fields: ['animation_code', 'animation_time', 'health'], mode: 'snapshot', interpolate: 'step' });
     const voidLimit = geometry.name === "canyon" ? -119 : -14;
@@ -231,44 +294,84 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
         const internal = this.internal.get(sessionId);
         if (!internal) continue;
         const p = player as PlayerState;
-        p.pose_time_ms = now; p.animation_time = Math.max(0, (now - internal.animationStartedAt) / 1000);
-        // Keep the buffered input timeline advancing while dead. Otherwise
-        // inputs sent during the respawn delay become stale movement and force
-        // the client to replay a growing backlog after respawn.
+        // Server movement backlog & jitter policy:
+        // Under WAN/tunnel jitter, inputs arrive irregularly (e.g. 0 inputs on ticks
+        // T..T+2 followed by a burst of 4 inputs on tick T+3).
+        //
+        // Policy:
+        // 1. Allow up to MAX_PENDING_MOVEMENT_INPUTS (default 10) for normal WAN bursts.
+        // 2. When pending queue exceeds threshold, discard oldest stale inputs through SDK's
+        //    consumption API (inputChannel.next()) until only the newest input remains.
+        //    Discarding via next() ensures SDK consumedCount, ackSeq, and player ack_input_sequence
+        //    advance consistently, clearing client prediction replay without desync.
+        // 3. Do NOT integrate phantom move=0 braking ticks during short empty jitter gaps
+        //    (emptyInputStreak < EMPTY_INPUT_JITTER_GRACE_TICKS) once inputs have started flowing;
+        //    instead bank missed ticks up to MAX_JITTER_CATCHUP_TICKS and catch up at most
+        //    1 extra buffered input on subsequent ticks so total integrated steps never exceed
+        //    1 per elapsed real-time tick while preserving 1:1 client prediction parity.
+        // 4. Once idle longer than EMPTY_INPUT_JITTER_GRACE_TICKS (or before first input),
+        //    clear banked debt and run idle physics (gravity/decay) once per tick.
         const inputChannel = this.inputs.get(sessionId);
-        const input = inputChannel.next();
-        if (input) this.operations.consumedInputs++;
-        else this.operations.emptyInputSteps++;
-        if (p.is_dead) {
-          p.ack_input_sequence = inputChannel.consumedCount;
-          if (!internal.manualRedeploy && now >= internal.spawnAt) this.respawn(sessionId, p, internal);
+        const pending = inputChannel.size;
+        if (pending > this.operations.maxPendingInputs) {
+          this.operations.maxPendingInputs = pending;
+        }
+        if (pending > MAX_PENDING_MOVEMENT_INPUTS) {
+          this.operations.backlogRecoveryEvents++;
+          incrementProcessOperation('backlogRecoveryEvents');
+          while (inputChannel.size > 1) {
+            inputChannel.next(); // Discard through SDK accounting so consumedCount and ackSeq advance
+            this.operations.discardedStaleInputs++;
+            incrementProcessOperation('discardedStaleInputs');
+          }
+          internal.jitterStepDebt = 0;
+        }
+        const firstInput = inputChannel.next();
+        if (!firstInput) {
+          this.operations.emptyInputSteps++;
+          if (p.is_dead) {
+            p.ack_input_sequence = inputChannel.consumedCount;
+            if (p.animation_time !== 0) p.animation_time = 0;
+            if (!internal.manualRedeploy && now >= internal.spawnAt) this.respawn(sessionId, p, internal);
+            continue;
+          }
+          if (p.driving_vehicle) {
+            p.ack_input_sequence = inputChannel.consumedCount;
+            continue;
+          }
+          if (inputChannel.consumedCount > 0 && internal.emptyInputStreak < EMPTY_INPUT_JITTER_GRACE_TICKS) {
+            internal.emptyInputStreak++;
+            internal.jitterStepDebt = Math.min(MAX_JITTER_CATCHUP_TICKS, internal.jitterStepDebt + 1);
+            p.ack_input_sequence = inputChannel.consumedCount;
+            continue;
+          }
+          internal.jitterStepDebt = 0;
+          this.stepHumanInput(p, internal, undefined, inputChannel.consumedCount, ctx.dt, now);
           continue;
         }
-        const from: Vec3 = [p.x, p.y, p.z];
-        if (p.driving_vehicle) {
-          if (input) this.vehicleSimulation.input(this.vehiclePlayer(p), { throttle: input.vehicle_throttle, steer: input.vehicle_steer, brake: input.vehicle_brake > 0.5, gear: input.vehicle_gear, vehicleIndex: input.vehicle_index, vehicleGeneration: input.vehicle_generation }, now);
-          p.ack_input_sequence = inputChannel.consumedCount;
-          continue;
+        internal.emptyInputStreak = 0;
+        const stepsToRun = (internal.jitterStepDebt > 0 && inputChannel.size > 0 && !p.is_dead && !p.driving_vehicle) ? 2 : 1;
+        for (let stepIdx = 0; stepIdx < stepsToRun; stepIdx++) {
+          const input = stepIdx === 0 ? firstInput : inputChannel.next();
+          if (!input) break;
+          if (stepIdx > 0) internal.jitterStepDebt = Math.max(0, internal.jitterStepDebt - 1);
+          this.operations.consumedInputs++;
+          if (p.is_dead) {
+            p.ack_input_sequence = inputChannel.consumedCount;
+            if (p.animation_time !== 0) p.animation_time = 0;
+            if (!internal.manualRedeploy && now >= internal.spawnAt) this.respawn(sessionId, p, internal);
+            break;
+          }
+          if (p.driving_vehicle) {
+            this.vehicleSimulation.input(this.vehiclePlayer(p), { throttle: input.vehicle_throttle, steer: input.vehicle_steer, brake: input.vehicle_brake > 0.5, gear: input.vehicle_gear, vehicleIndex: input.vehicle_index, vehicleGeneration: input.vehicle_generation }, now);
+            if (input.vehicle_throttle !== 0 || input.vehicle_steer !== 0 || input.vehicle_brake > 0.5) {
+              p.pose_time_ms = now;
+            }
+            p.ack_input_sequence = inputChannel.consumedCount;
+            break;
+          }
+          this.stepHumanInput(p, internal, input, inputChannel.consumedCount, ctx.dt, now);
         }
-        // A buffered driving frame can arrive after the seat-exit message. Consume
-        // and acknowledge it, but do not reinterpret its stale controls as walking.
-        const movementInput = input && inputIsFromStaleVehicleSeat(input.vehicle_index, input.vehicle_generation, p.vehicle_index, p.vehicle_generation) ? undefined : input;
-        const movementYaw = movementInput?.yaw ?? p.yaw;
-        const mobilityIndex = movementInput?.mobility_index ?? -1;
-        if (Number.isInteger(mobilityIndex) && mobilityIndex >= 0 && mobilityIndex < DRONE_MOBILITY_MODES.length) {
-          p.mobility_mode = DRONE_MOBILITY_MODES[mobilityIndex];
-        }
-        const flight = stepDroneFlight(this.geometry, from, [p.vx, p.vy, p.vz], {
-          move_x: movementInput?.move_x ?? 0, move_y: movementInput?.move_y ?? 0,
-          move_z: movementInput?.move_z ?? 0, yaw: movementYaw,
-          sprint: (movementInput?.sprint ?? 0) > 0.5 ? 1 : 0, mobility_mode: p.mobility_mode,
-        }, ctx.dt);
-        const resolved = flight.position;
-        p.x = resolved[0]; p.y = resolved[1]; p.z = resolved[2];
-        p.vx = flight.velocity[0]; p.vy = flight.velocity[1]; p.vz = flight.velocity[2];
-        p.yaw = movementYaw; p.pitch = movementInput?.pitch ?? p.pitch;
-        p.qx = 0; p.qy = Math.sin(movementYaw * 0.5); p.qz = 0; p.qw = Math.cos(movementYaw * 0.5);
-        p.ack_input_sequence = inputChannel.consumedCount;
       }
       if (PERF_TRACE_ENABLED) {
         recordPhaseTiming(this.operations, 'human_movement', performance.now() - phaseStart);
@@ -298,7 +401,11 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
         phaseStart = performance.now();
       }
 
-      if (this.missiles.size > 0) this.stepMissiles(ctx.dt);
+      if (this.smokeZones.length > 0) this.cleanupExpiredSmokeZones(now);
+      if (this.missiles.size > 0) {
+        this.dynamicSpatialIndex.update(this.state.players.values());
+        this.stepMissiles(ctx.dt);
+      }
       if (PERF_TRACE_ENABLED) {
         recordPhaseTiming(this.operations, 'missiles', performance.now() - phaseStart);
         phaseStart = performance.now();
@@ -350,9 +457,11 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       runtime.manualRedeploy = raw?.manual_redeploy === true;
       const primary = String(raw?.primary ?? '');
       const secondary = String(raw?.secondary ?? '');
+      const tertiary = String(raw?.tertiary ?? '');
       if (getWeapon(primary)) {
         p.primary_payload = primary;
         p.secondary_payload = secondary !== primary && getWeapon(secondary) ? secondary : '';
+        p.tertiary_payload = getWeapon(tertiary) && tertiary !== primary && tertiary !== secondary ? tertiary : '';
         this.selectWeapon(client.sessionId, primary);
       }
       const throwable = String(raw?.throwable ?? p?.throwable ?? 'frag');
@@ -368,9 +477,30 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     });
     this.onMessage('vehicle_seat', (client, raw: any) => { if (this.allowMessage(client, 'vehicle_seat', 8)) this.vehicleSeat(client, raw); });
     this.onMessage('deploy_smoke', (client, raw: any) => {
-      const p = this.state.players.get(this.internal.get(client.sessionId)?.username ?? '');
-      if (!p || p.is_dead) return;
-      const pos: Vec3 = Array.isArray(raw?.position) && raw.position.length >= 3 ? [raw.position[0], raw.position[1], raw.position[2]] : [p.x, p.y, p.z];
+      if (!this.allowMessage(client, 'deploy_smoke', 6)) return;
+      if (this.state.room_mode === 'CONQUEST' && this.state.room_state === 'finished') return;
+      const runtime = this.internal.get(client.sessionId);
+      const p = this.state.players.get(runtime?.username ?? '');
+      if (!p || !runtime || p.is_dead || p.driving_vehicle) return;
+      if (p.mobility_mode !== 'tracked') return;
+      const now = Date.now();
+      if (now - runtime.smokeLastDeploy < SMOKE_COOLDOWN_MS) return;
+
+      if (raw?.position !== undefined) {
+        if (!Array.isArray(raw.position) || raw.position.length < 3 || !raw.position.slice(0, 3).every((n: any) => typeof n === 'number' && Number.isFinite(n))) {
+          this.rejectMessage();
+          return;
+        }
+        const [rx, ry, rz] = raw.position;
+        const distSq = (rx - p.x) ** 2 + (ry - p.y) ** 2 + (rz - p.z) ** 2;
+        if (distSq > 25) {
+          this.rejectMessage();
+          return;
+        }
+      }
+
+      runtime.smokeLastDeploy = now;
+      const pos: Vec3 = [p.x, p.y, p.z];
       this.deploySmokeZone(p.username, pos);
     });
     // Vehicle controls are accepted only from the buffered defineInput timeline.
@@ -397,10 +527,10 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     client.view.add(p, PRIVATE_VIEW_TAG);
     const listing = activeRooms.get(this.roomId); if (listing) listing.clients = this.clients.length;
     const runtime: PlayerRuntime = {
-      username, map: String(this.metadata?.map ?? 'industrial'), lastShotByWeapon: {}, manualRedeploy: false, offhandReloads: new Map(), pendingHit: false,
+      username, map: String(this.metadata?.map ?? 'industrial'), lastShotByWeapon: {}, manualRedeploy: false, emptyInputStreak: 0, jitterStepDebt: 0, offhandReloads: new Map(), pendingHit: false,
       reloadUntil: 0, reloadToken: 0, spawnAt: 0, ammoByWeapon: {}, reserveByWeapon: {},
       animationStartedAt: Date.now(), pendingWeaponId: 'ak47', pendingShotId: 0,
-      protectedUntil: Date.now() + 2500, grenadeLastThrow: 0, grenadeLastRequestId: 0,
+      protectedUntil: Date.now() + 2500, grenadeLastThrow: 0, grenadeLastRequestId: 0, smokeLastDeploy: 0,
     };
     this.restockAmmo(p, runtime);
     this.internal.set(client.sessionId, runtime);
@@ -421,13 +551,95 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     if (!meta) return;
     client.send('identity', { username: meta.username, map: this.metadata?.map, session_id: client.sessionId, dual_payload: true, manual_redeploy: true });
     const player = this.state.players.get(meta.username);
-    if (player) for (const weapon of [player.primary_payload, player.secondary_payload]) {
+    if (player) for (const weapon of [player.primary_payload, player.secondary_payload, player.tertiary_payload]) {
       if (weapon && weapon !== player.weapon_id) this.sendOffhandAmmo(client, meta, weapon, player.last_shot_id);
     }
   }
-  onLeave(client: Client) { client.view?.dispose(); client.view = undefined; this.presentationViews.delete(client.sessionId); const meta = this.internal.get(client.sessionId); if (meta) { this.operations.left++; incrementProcessOperation('left'); this.cancelReload(meta); this.sessionByUsername.delete(meta.username); const player = this.state.players.get(meta.username); if (player?.driving_vehicle) this.exitVehicle(player, true); if (player) for (const peer of this.clients) peer.view?.remove(player); this.state.players.delete(meta.username); this.simulationPlayers.delete(meta.username); } this.internal.delete(client.sessionId); const listing = activeRooms.get(this.roomId); if (listing) listing.clients = this.clients.length; this.syncBots(); if (this.clients.length === 0) activeRooms.delete(this.roomId); }
+  onLeave(client: Client) {
+    client.view?.dispose();
+    client.view = undefined;
+    this.presentationViews.delete(client.sessionId);
+    const meta = this.internal.get(client.sessionId);
+    if (meta) {
+      this.operations.left++;
+      incrementProcessOperation('left');
+      this.cancelReload(meta);
+      this.sessionByUsername.delete(meta.username);
+      for (const missile of this.missiles.values()) {
+        if (missile.warnedTarget === meta.username || missile.trackedTarget === meta.username) {
+          missile.trackedTarget = undefined;
+          this.clearMissileWarning(missile);
+        }
+      }
+      const player = this.state.players.get(meta.username);
+      if (player?.driving_vehicle) this.exitVehicle(player, true);
+      if (player) for (const peer of this.clients) peer.view?.remove(player);
+      this.state.players.delete(meta.username);
+      this.simulationPlayers.delete(meta.username);
+    }
+    this.internal.delete(client.sessionId);
+    const listing = activeRooms.get(this.roomId);
+    if (listing) listing.clients = this.clients.length;
+    this.syncBots();
+    if (this.clients.length === 0) activeRooms.delete(this.roomId);
+  }
 
-  onDispose() { for (const client of this.clients) { client.view?.dispose(); client.view = undefined; } this.presentationViews.clear(); for (const internal of this.internal.values()) this.cancelReload(internal); activeRooms.delete(this.roomId); roomOperationsMetrics.delete(this.roomId); this.simulationPlayers.clear(); this.botTickRecords.clear(); }
+  onDispose() {
+    for (const client of this.clients) { client.view?.dispose(); client.view = undefined; }
+    this.presentationViews.clear();
+    for (const missile of this.missiles.values()) this.clearMissileWarning(missile);
+    this.missiles.clear();
+    for (const internal of this.internal.values()) this.cancelReload(internal);
+    activeRooms.delete(this.roomId);
+    roomOperationsMetrics.delete(this.roomId);
+    this.simulationPlayers.clear();
+    this.botTickRecords.clear();
+  }
+
+  private stepHumanInput(p: PlayerState, internal: PlayerRuntime, input: MoveInput | undefined, consumedCount: number, dt: number, now: number): void {
+    const from: Vec3 = [p.x, p.y, p.z];
+    // A buffered driving frame can arrive after the seat-exit message. Consume
+    // and acknowledge it, but do not reinterpret its stale controls as walking.
+    const movementInput = input && inputIsFromStaleVehicleSeat(input.vehicle_index, input.vehicle_generation, p.vehicle_index, p.vehicle_generation) ? undefined : input;
+    const movementYaw = movementInput?.yaw ?? p.yaw;
+    const mobilityIndex = movementInput?.mobility_index ?? -1;
+    if (Number.isInteger(mobilityIndex) && mobilityIndex >= 0 && mobilityIndex < DRONE_MOBILITY_MODES.length) {
+      p.mobility_mode = DRONE_MOBILITY_MODES[mobilityIndex];
+    }
+    const flight = stepDroneFlight(this.geometry, from, [p.vx, p.vy, p.vz], {
+      move_x: movementInput?.move_x ?? 0, move_y: movementInput?.move_y ?? 0,
+      move_z: movementInput?.move_z ?? 0, yaw: movementYaw,
+      sprint: (movementInput?.sprint ?? 0) > 0.5 ? 1 : 0, mobility_mode: p.mobility_mode,
+    }, dt);
+    const resolved = flight.position;
+    const fromYaw = p.yaw;
+    const fromPitch = p.pitch;
+    const fromVx = p.vx;
+    const fromVy = p.vy;
+    const fromVz = p.vz;
+    const nextPitch = movementInput?.pitch ?? p.pitch;
+
+    const hasMovementInput = movementInput !== undefined && (movementInput.move_x !== 0 || movementInput.move_y !== 0 || movementInput.move_z !== 0);
+    const rotChanged = movementYaw !== fromYaw || nextPitch !== fromPitch;
+    const hasVelocity = Math.hypot(flight.velocity[0], flight.velocity[1], flight.velocity[2]) > 0.001 || Math.hypot(fromVx, fromVy, fromVz) > 0.001;
+    const posChanged = resolved[0] !== from[0] || resolved[1] !== from[1] || resolved[2] !== from[2];
+    const moved = hasMovementInput || rotChanged || hasVelocity || posChanged;
+
+    // Authoritative simulation state is always committed unconditionally to preserve accumulation and client prediction parity
+    p.x = resolved[0]; p.y = resolved[1]; p.z = resolved[2];
+    p.vx = flight.velocity[0]; p.vy = flight.velocity[1]; p.vz = flight.velocity[2];
+    p.yaw = movementYaw; p.pitch = nextPitch;
+    p.qx = 0; p.qy = Math.sin(movementYaw * 0.5); p.qz = 0; p.qw = Math.cos(movementYaw * 0.5);
+    if (moved) {
+      p.pose_time_ms = now;
+    }
+    if (p.animation !== 'idle') {
+      p.animation_time = Math.max(0, (now - internal.animationStartedAt) / 1000);
+    } else if (p.animation_time !== 0) {
+      p.animation_time = 0;
+    }
+    p.ack_input_sequence = consumedCount;
+  }
 
   private allowMessage(client: Client, message: string, limitPerSecond: number): boolean {
     if (gameMessageLimiter.allow(`${this.roomId}:${client.sessionId}:${message}`, limitPerSecond, 1000)) return true;
@@ -482,6 +694,9 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       bot.health = descriptor.health; bot.kills = descriptor.kills; bot.deaths = descriptor.deaths; bot.team = descriptor.team;
       bot.weapon_id = descriptor.weapon_id; bot.ammo = descriptor.ammo; bot.driving_vehicle = descriptor.driving_vehicle ?? '';
       bot.mobility_mode = descriptor.mobility_mode ?? 'heli';
+      bot.primary_payload = descriptor.weapon_id;
+      bot.secondary_payload = '';
+      bot.tertiary_payload = descriptor.mobility_mode === 'tracked' ? 'hmg' : '';
       this.state.players.set(bot.username, bot); this.simulationPlayers.set(bot.username, bot as PlayerState & BotPlayer & VehiclePlayer); this.botProtectedUntil.set(bot.username, Date.now() + 2500); this.botAnimationStartedAt.set(bot.username, Date.now());
     }
     const listing = activeRooms.get(this.roomId); if (listing) listing.bots = this.botSimulation.botIds.length;
@@ -515,16 +730,70 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     return player as PlayerState & VehiclePlayer;
   }
 
+  private broadcastSpatial(event: string, payload: any, origin: Vec3, radius: number, priorityRecipients?: (string | undefined)[]): void {
+    const clients = this.clients;
+    const clientCount = clients.length;
+    if (clientCount === 0) return;
+
+    const radiusSq = radius * radius;
+    const hasEndpoint = payload && typeof payload === 'object' && Array.isArray(payload.hit) && payload.hit.length >= 3;
+    const hitPoint: Vec3 | undefined = hasEndpoint ? payload.hit : undefined;
+
+    for (let i = 0; i < clientCount; i++) {
+      const client = clients[i];
+      const username = this.internal.get(client.sessionId)?.username;
+      if (!username) continue;
+
+      // Priority recipients (e.g. shooter, victim, vehicle driver) always receive the event
+      if (priorityRecipients) {
+        let isPriority = false;
+        for (let j = 0; j < priorityRecipients.length; j++) {
+          if (priorityRecipients[j] === username) {
+            isPriority = true;
+            break;
+          }
+        }
+        if (isPriority) {
+          client.send(event, payload);
+          continue;
+        }
+      }
+
+      // Check distance to client's actor (or death camera position if dead)
+      const player = this.state.players.get(username);
+      if (!player) continue;
+
+      let inRange = false;
+      if (hitPoint) {
+        inRange = pointSegmentDistSq(player.x, player.y, player.z, origin, hitPoint) <= radiusSq;
+      } else {
+        const dx = player.x - origin[0];
+        const dy = player.y - origin[1];
+        const dz = player.z - origin[2];
+        inRange = (dx * dx + dy * dy + dz * dz) <= radiusSq;
+      }
+
+      if (inRange) {
+        client.send(event, payload);
+      }
+    }
+  }
+
   private stepVehicles(dt: number): void {
     const players = this.playerView();
     const roadkills = this.vehicleSimulation.step(dt, Date.now(), players);
-    for (const impact of this.vehicleSimulation.takeImpacts()) this.broadcast('vehicle_impact', impact);
+    for (const impact of this.vehicleSimulation.takeImpacts()) {
+      const v = this.state.vehicles.get(impact.id);
+      if (v) this.broadcastSpatial('vehicle_impact', impact, [v.x, v.y, v.z], 120, [v.driver]);
+      else this.broadcast('vehicle_impact', impact);
+    }
     for (const vehicle of this.vehicleSimulation.states.values()) {
       const driver = this.state.players.get(vehicle.driver);
       if (!driver) continue;
       driver.vx = -Math.sin(vehicle.yaw) * vehicle.speed; driver.vy = 0; driver.vz = -Math.cos(vehicle.yaw) * vehicle.speed;
       driver.yaw = vehicle.yaw; driver.qx = 0; driver.qy = Math.sin(vehicle.yaw * 0.5); driver.qz = 0; driver.qw = Math.cos(vehicle.yaw * 0.5);
-      driver.animation = 'drive'; driver.animation_code = 5; driver.animation_time = 0; driver.pose_time_ms = Date.now();
+      driver.animation = 'drive'; driver.animation_code = 5; driver.animation_time = 0;
+      if (Math.abs(vehicle.speed) > 0.01) driver.pose_time_ms = Date.now();
     }
     for (const event of roadkills) {
       const driver = this.state.players.get(event.driver), target = this.state.players.get(event.target);
@@ -582,7 +851,12 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       }
       player.animation = clip; player.animation_code = animationCodeForClip(clip);
       const startedAt = this.botAnimationStartedAt.get(name) ?? now;
-      player.pose_time_ms = now; player.animation_time = Math.max(0, (now - startedAt) / 1000);
+      if (moved || firing) player.pose_time_ms = now;
+      if (clip !== 'idle') {
+        player.animation_time = Math.max(0, (now - startedAt) / 1000);
+      } else if (player.animation_time !== 0) {
+        player.animation_time = 0;
+      }
     }
   }
 
@@ -650,12 +924,12 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     if (!grenade) { this.rejectGrenadeRequest(client, raw?.request_id); return; }
     runtime.grenadeLastThrow = now; player.grenades--;
     this.publishProjectile(this.state.grenade_projectiles, grenade.id, client.sessionId, kind, this.grenadeRequestId(raw?.request_id), grenade.position, grenade.velocity);
-    this.broadcast('grenade', { shooter: player.username, pos: grenade.position, vel: grenade.velocity, id: grenade.id, throwable: grenade.kind, request_id: this.grenadeRequestId(raw?.request_id) });
+    this.broadcastSpatial('grenade', { shooter: player.username, pos: grenade.position, vel: grenade.velocity, id: grenade.id, throwable: grenade.kind, request_id: this.grenadeRequestId(raw?.request_id) }, grenade.position, 180, [player.username]);
   }
 
   private resolveExplosion(id: number, ownerName: string, kind: ThrowableKind, position: Vec3): void {
     if (this.state.room_mode === 'CONQUEST' && this.state.room_state === 'finished') return;
-    this.broadcast('explosion', { id, pos: position, throwable: kind });
+    this.broadcastSpatial('explosion', { id, pos: position, throwable: kind }, position, 180, [ownerName]);
     const owner = this.state.players.get(ownerName);
     for (const target of this.state.players.values()) {
       if (target.is_dead || target.driving_vehicle || this.isProtected(target)) continue;
@@ -756,7 +1030,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
 
     target.health = Math.max(0, target.health - Math.trunc(damage));
     if (target.is_bot) this.botSimulation.onBotDamaged(target.username, damage, attacker?.username, Date.now());
-    this.broadcast('damage', { target: target.username, pos: [target.x, target.y, target.z], direction: shotDir ?? [0, 0, 0], amount: Math.trunc(damage), hit_type: hitType });
+    this.broadcastSpatial('damage', { target: target.username, pos: [target.x, target.y, target.z], direction: shotDir ?? [0, 0, 0], amount: Math.trunc(damage), hit_type: hitType }, [target.x, target.y, target.z], 140, [target.username, attacker?.username]);
     client?.send('hit_confirmed', { type: hitType, target: target.username, damage: Math.trunc(damage) });
     if (target.health <= 0) this.killPlayer(attacker, target, client);
   }
@@ -765,6 +1039,12 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     if (this.state.room_mode === 'CONQUEST' && this.state.room_state === 'finished') return;
     if (target.is_dead) return;
     target.health = 0; target.is_dead = true; target.deaths++; target.animation = 'death'; target.animation_code = 0; target.animation_time = 0;
+    for (const missile of this.missiles.values()) {
+      if (missile.warnedTarget === target.username || missile.trackedTarget === target.username) {
+        missile.trackedTarget = undefined;
+        this.clearMissileWarning(missile);
+      }
+    }
     if (target.is_bot) this.botSimulation.markDead(target.username, Date.now());
     else {
       const targetRuntime = this.internal.get(this.sessionByUsername.get(target.username) ?? '');
@@ -818,7 +1098,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       const impact: Vec3 = [origin[0] + direction[0] * vehicleHit.fraction * length, origin[1] + direction[1] * vehicleHit.fraction * length, origin[2] + direction[2] * vehicleHit.fraction * length];
       if (!this.geometry.rayBlocked(origin, impact)) this.applyVehicleDamage(shooter, vehicleHit.id, shot.weapon, vehicleHit.fraction * length);
     }
-    this.broadcast('fire', { shooter: shooter.username, origin, hit: endpoint, normal: [0, 1, 0], wall: false, shot_id: shot.shotId });
+    this.broadcastSpatial('fire', { shooter: shooter.username, origin, hit: endpoint, normal: [0, 1, 0], wall: false, shot_id: shot.shotId }, origin, 200, [shooter.username]);
   }
 
   private applyVehicleDamage(attacker: PlayerState | undefined, vehicleId: string, weaponId: string, metres: number, client?: Client): void {
@@ -876,7 +1156,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     // Confirm receipt even when cadence, reload, or empty ammo rejects the shot.
     p.last_shot_id = shotId;
     const explicit = typeof raw?.weapon === 'string' ? raw.weapon : '';
-    if (explicit && explicit !== p.primary_payload && explicit !== p.secondary_payload) return;
+    if (explicit && explicit !== p.primary_payload && explicit !== p.secondary_payload && explicit !== p.tertiary_payload) return;
     const weaponId = explicit || p.weapon_id;
     const offhand = weaponId !== p.weapon_id;
     const weapon = getWeapon(weaponId);
@@ -912,14 +1192,14 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       const center: Vec3 = [p.x, p.y, p.z];
       const position = this.geometry.rayBlocked(center, origin) ? center : origin;
       const id = ++this.nextMissileId;
-      this.missiles.set(id, { id, owner: p, sessionId: client.sessionId, weaponId: weaponId, position, direction, remaining: weapon.range, speed: weapon.missileSpeed, damage: weapon.damage });
+      this.missiles.set(id, { id, owner: p, sessionId: client.sessionId, weaponId: weaponId, position, direction, remaining: weapon.range, speed: weapon.missileSpeed, damage: weapon.damage, nextWarningAt: 0 });
       const velocity = direction.map(component => component * weapon.missileSpeed!) as [number, number, number];
       this.publishProjectile(this.state.missile_projectiles, id, client.sessionId, weaponId, shotId, position, velocity);
-      this.broadcast('missile_launch', { id, weapon: weaponId, position, direction, speed: weapon.missileSpeed, duration: weapon.range / weapon.missileSpeed });
+      this.broadcastSpatial('missile_launch', { id, weapon: weaponId, position, direction, speed: weapon.missileSpeed, duration: weapon.range / weapon.missileSpeed }, position, 200, [state.username]);
       return;
     }
     state.fireSegment = { o: origin, d: direction, range: maxRange, shotId, seen: this.rewind.lastSeenBy(client.sessionId, new RewindView()) };
-    this.broadcast('fire', { shooter: state.username, origin, hit: visualHit, normal: this.vec(raw?.normal) ?? [0, 1, 0], wall: Boolean(raw?.wall), shot_id: shotId, weapon: weaponId });
+    this.broadcastSpatial('fire', { shooter: state.username, origin, hit: visualHit, normal: this.vec(raw?.normal) ?? [0, 1, 0], wall: Boolean(raw?.wall), shot_id: shotId, weapon: weaponId }, origin, 200, [state.username]);
     this.resolveShot(client, state);
   }
 
@@ -928,10 +1208,32 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     void client; void raw;
   }
 
+  public cleanupExpiredSmokeZones(now = Date.now()): void {
+    for (let i = this.smokeZones.length - 1; i >= 0; i--) {
+      if (now >= this.smokeZones[i].expiresAt) {
+        this.smokeZones.splice(i, 1);
+      }
+    }
+  }
+
+  private clearMissileWarning(missile: Missile): void {
+    if (!missile.warnedTarget) return;
+    const session = this.sessionByUsername.get(missile.warnedTarget);
+    const client = session ? this.clients.getById(session) : undefined;
+    client?.send('missile_lock_break', { id: missile.id });
+    missile.warnedTarget = undefined;
+    missile.nextWarningAt = 0;
+  }
+
   public deploySmokeZone(owner: string, pos: Vec3): void {
+    if (!pos || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1]) || !Number.isFinite(pos[2])) return;
+    this.cleanupExpiredSmokeZones();
+    while (this.smokeZones.length >= MAX_ACTIVE_SMOKE_ZONES) {
+      this.smokeZones.shift();
+    }
     const expiresAt = Date.now() + 6500;
     this.smokeZones.push({ x: pos[0], y: pos[1], z: pos[2], radius: 14, expiresAt, owner });
-    this.broadcast('smoke_screen', { shooter: owner, position: pos, radius: 14 });
+    this.broadcastSpatial('smoke_screen', { shooter: owner, position: pos, radius: 14 }, pos, 160, [owner]);
 
     // Break any incoming missile tracking this owner or passing near this smoke
     for (const missile of this.missiles.values()) {
@@ -944,22 +1246,15 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
         const dir = [missile.direction[0] + jitterX, missile.direction[1] + jitterY, missile.direction[2] + jitterZ];
         const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
         missile.direction = [dir[0] / len, dir[1] / len, dir[2] / len];
-
-        const session = this.sessionByUsername.get(owner);
-        const client = session ? this.clients.getById(session) : undefined;
-        client?.send('missile_lock_break', { id: missile.id });
+        this.clearMissileWarning(missile);
       }
     }
   }
 
   public isPositionSmoked(pos: Vec3): boolean {
     const now = Date.now();
-    for (let i = this.smokeZones.length - 1; i >= 0; i--) {
-      const z = this.smokeZones[i];
-      if (now >= z.expiresAt) {
-        this.smokeZones.splice(i, 1);
-        continue;
-      }
+    for (const z of this.smokeZones) {
+      if (z.expiresAt <= now) continue;
       const dSq = (pos[0] - z.x) ** 2 + (pos[1] - z.y) ** 2 + (pos[2] - z.z) ** 2;
       if (dSq <= z.radius * z.radius) return true;
     }
@@ -967,6 +1262,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
   }
 
   private stepMissiles(dt: number): void {
+    const now = Date.now();
     for (const missile of this.missiles.values()) {
       // Homing guidance for aim9 (air/air) and agm114 (anti-armor)
       if (!missile.decoyed && (missile.weaponId === 'aim9' || missile.weaponId === 'agm114')) {
@@ -986,13 +1282,19 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
         }
 
         if (!bestTarget) {
-          for (const candidate of this.state.players.values()) {
+          const mPos = missile.position;
+          const candidates = this.dynamicSpatialIndex.querySphere(mPos, bestDist, this.missileGuidanceCandidates);
+          for (let i = 0; i < candidates.length; i++) {
+            const candidate = candidates[i];
             if (candidate === missile.owner || candidate.is_dead || (this.isTeamMode() && candidate.team === missile.owner.team)) continue;
+            const dx = candidate.x - mPos[0], dz = candidate.z - mPos[2];
+            if (Math.abs(dx) > bestDist || Math.abs(dz) > bestDist) continue;
+            const dy = candidate.y - mPos[1];
+            if (Math.abs(dy) > bestDist) continue;
             if (this.isPositionSmoked([candidate.x, candidate.y, candidate.z])) continue;
-            const toCand: Vec3 = [candidate.x - missile.position[0], candidate.y - missile.position[1], candidate.z - missile.position[2]];
-            const dist = Math.hypot(toCand[0], toCand[1], toCand[2]);
+            const dist = Math.hypot(dx, dy, dz);
             if (dist > bestDist || dist < 1.0) continue;
-            const dot = (toCand[0] * missile.direction[0] + toCand[1] * missile.direction[1] + toCand[2] * missile.direction[2]) / dist;
+            const dot = (dx * missile.direction[0] + dy * missile.direction[1] + dz * missile.direction[2]) / dist;
             if (dot > 0.50) { // ~60 degree acquisition cone
               bestDist = dist;
               bestTarget = candidate;
@@ -1016,34 +1318,64 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
             const blen = Math.hypot(blended[0], blended[1], blended[2]) || 1;
             missile.direction = [blended[0] / blen, blended[1] / blen, blended[2] / blen];
 
-            // Inbound threat warning to human target
+            // Inbound threat warning to human target: throttled to 10 Hz (every 100ms) with immediate first warning and retarget break
             if (!bestTarget.is_bot && bestDist < 100) {
-              const session = this.sessionByUsername.get(bestTarget.username);
-              const targetClient = session ? this.clients.getById(session) : undefined;
-              targetClient?.send('missile_lock', {
-                id: missile.id,
-                distance: Math.round(bestDist),
-                direction: [-targetDir[0], -targetDir[1], -targetDir[2]],
-              });
+              if (missile.warnedTarget && missile.warnedTarget !== bestTarget.username) {
+                this.clearMissileWarning(missile);
+              }
+              if (missile.warnedTarget !== bestTarget.username || now >= missile.nextWarningAt) {
+                const session = this.sessionByUsername.get(bestTarget.username);
+                const targetClient = session ? this.clients.getById(session) : undefined;
+                targetClient?.send('missile_lock', {
+                  id: missile.id,
+                  distance: Math.round(bestDist),
+                  direction: [-targetDir[0], -targetDir[1], -targetDir[2]],
+                });
+                missile.warnedTarget = bestTarget.username;
+                missile.nextWarningAt = now + 100;
+              }
+            } else if (missile.warnedTarget) {
+              this.clearMissileWarning(missile);
             }
           }
+        } else {
+          missile.trackedTarget = undefined;
+          if (missile.warnedTarget) {
+            this.clearMissileWarning(missile);
+          }
         }
+      } else if (missile.warnedTarget) {
+        this.clearMissileWarning(missile);
       }
 
       const distance = Math.min(missile.remaining, missile.speed * dt);
       const start = missile.position;
-      const pointAt = (fraction: number): Vec3 => [
-        start[0] + missile.direction[0] * distance * fraction,
-        start[1] + missile.direction[1] * distance * fraction,
-        start[2] + missile.direction[2] * distance * fraction,
+      const dir = missile.direction;
+      const end: Vec3 = [
+        start[0] + dir[0] * distance,
+        start[1] + dir[1] * distance,
+        start[2] + dir[2] * distance,
       ];
-      const end = pointAt(1);
-      const wall = this.geometry.trace(start, end);
+      this.geometry.traceInto(start, end, this.missileTraceOutput);
+      const wallFraction = this.missileTraceOutput.hit ? this.missileTraceOutput.fraction : Infinity;
       const vehicle = this.vehicleSimulation.rayHit(start, end, missile.owner.username);
-      let fraction = Math.min(wall?.fraction ?? Infinity, vehicle?.fraction ?? Infinity);
+      let fraction = Math.min(wallFraction, vehicle?.fraction ?? Infinity);
       let target: PlayerState | undefined;
-      for (const candidate of this.state.players.values()) {
+
+      // Broad-phase swept segment AABB bounds expanded by missile hit radius (1.8m)
+      const hitRadius = 1.8;
+      const minX = Math.min(start[0], end[0]) - hitRadius;
+      const maxX = Math.max(start[0], end[0]) + hitRadius;
+      const minY = Math.min(start[1], end[1]) - hitRadius;
+      const maxY = Math.max(start[1], end[1]) + hitRadius;
+      const minZ = Math.min(start[2], end[2]) - hitRadius;
+      const maxZ = Math.max(start[2], end[2]) + hitRadius;
+
+      const candidates = this.dynamicSpatialIndex.querySweptSegment(start, end, hitRadius, this.missileCollisionCandidates);
+      for (let i = 0; i < candidates.length; i++) {
+        const candidate = candidates[i];
         if (candidate === missile.owner || candidate.is_dead) continue;
+        if (candidate.x < minX || candidate.x > maxX || candidate.y < minY || candidate.y > maxY || candidate.z < minZ || candidate.z > maxZ) continue;
         const hit = traceDroneHit(start, end, [candidate.x, candidate.y, candidate.z], 1.8);
         if (hit && hit.fraction < fraction) {
           fraction = hit.fraction;
@@ -1053,18 +1385,24 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       missile.remaining -= distance;
       if (!Number.isFinite(fraction) && missile.remaining > 0) {
         missile.position = end;
-        const velocity = missile.direction.map(component => component * missile.speed) as [number, number, number];
+        const velocity: [number, number, number] = [dir[0] * missile.speed, dir[1] * missile.speed, dir[2] * missile.speed];
         this.moveProjectile(this.state.missile_projectiles.get(String(missile.id)), end, velocity);
         continue;
       }
-      const position = pointAt(Math.min(1, fraction));
+      const hitFraction = Math.min(1, fraction);
+      const position: Vec3 = [
+        start[0] + dir[0] * distance * hitFraction,
+        start[1] + dir[1] * distance * hitFraction,
+        start[2] + dir[2] * distance * hitFraction,
+      ];
+      this.clearMissileWarning(missile);
       this.missiles.delete(missile.id);
       this.retireProjectile(this.state.missile_projectiles, missile.id, position);
-      this.broadcast('missile_impact', { id: missile.id, position });
+      this.broadcastSpatial('missile_impact', { id: missile.id, position }, position, 180, [missile.owner.username]);
       if (target && !this.isProtected(target) && !(this.isTeamMode() && target.team === missile.owner.team)) {
         const client = this.clients.getById(missile.sessionId);
         this.applyPlayerDamage(missile.owner, target, missile.damage, client, missile.direction);
-      } else if (!target && vehicle && vehicle.fraction < (wall?.fraction ?? Infinity)) {
+      } else if (!target && vehicle && vehicle.fraction < wallFraction) {
         this.applyVehicleDamage(missile.owner, vehicle.id, missile.weaponId, 0);
       }
     }
@@ -1132,7 +1470,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     const runtime = this.internal.get(client.sessionId), player = this.state.players.get(runtime?.username ?? '');
     const weapon = getWeapon(weaponId);
     if (!runtime || !player || !weapon || player.is_dead || player.driving_vehicle || weaponId === player.weapon_id
-      || (weaponId !== player.primary_payload && weaponId !== player.secondary_payload)) return;
+      || (weaponId !== player.primary_payload && weaponId !== player.secondary_payload && weaponId !== player.tertiary_payload)) return;
     if (!runtime.offhandReloads.has(weaponId) && runtime.ammoByWeapon[weaponId] < weapon.magazine && runtime.reserveByWeapon[weaponId] > 0) {
       const timer = this.clock.setTimeout(() => {
         if (runtime.offhandReloads.get(weaponId) !== timer) return;
@@ -1177,7 +1515,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     const spawn = this.geometry.spawns[spawnIndex];
     p.x = spawn[0]; p.y = spawn[1] + DRONE_SPAWN_OFFSET; p.z = spawn[2];
     this.cancelReload(internal);
-    p.health = maxHealthForChassis(p.mobility_mode); p.is_dead = false; p.vx = 0; p.vy = 0; p.vz = 0; p.animation_time = 0; p.pose_time_ms = Date.now(); p.animation = 'idle'; p.animation_code = 0; p.grenades = 2; internal.grenadeLastThrow = 0; internal.animationStartedAt = Date.now(); internal.protectedUntil = Date.now() + 2500;
+    p.health = maxHealthForChassis(p.mobility_mode); p.is_dead = false; p.vx = 0; p.vy = 0; p.vz = 0; p.animation_time = 0; p.pose_time_ms = Date.now(); p.animation = 'idle'; p.animation_code = 0; p.grenades = 2; internal.grenadeLastThrow = 0; internal.smokeLastDeploy = 0; internal.animationStartedAt = Date.now(); internal.protectedUntil = Date.now() + 2500;
     this.restockAmmo(p, internal);
     internal.spawnAt = 0;
     this.clients.find((client) => client.sessionId === sessionId)?.send('respawn', { x: p.x, y: p.y, z: p.z });
@@ -1188,13 +1526,14 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     const player = this.state.players.get(internal?.username ?? '');
     if (!player?.is_dead || !internal || Date.now() < internal.spawnAt) return;
     if (internal.manualRedeploy) {
-      const { primary, secondary, throwable, chassis } = raw ?? {};
+      const { primary, secondary, throwable, chassis, tertiary } = raw ?? {};
       if (typeof primary !== 'string' || typeof secondary !== 'string'
         || !getWeapon(primary) || !getWeapon(secondary) || primary === secondary
         || (throwable !== 'frag' && throwable !== 'impact')
         || !['quad', 'heli', 'wing', 'wheels', 'tracked'].includes(chassis)) return;
       player.primary_payload = primary;
       player.secondary_payload = secondary;
+      player.tertiary_payload = typeof tertiary === 'string' && getWeapon(tertiary) && tertiary !== primary && tertiary !== secondary ? tertiary : '';
       player.throwable = throwable;
       player.mobility_mode = chassis === 'quad' ? 'heli' : chassis;
       player.weapon_id = primary;

@@ -11,7 +11,7 @@ class MapPackTests(unittest.TestCase):
         for drone in ['vanguard.glb', 'raider.glb']:
             self.paths.add('assets/drones/' + drone + '.import')
             self.paths.add('.godot/imported/' + drone + '-hash.scn')
-        for name in ['low_poly_industrial_zone.glb','village_lowres.glb',
+        for name in ['low_poly_industrial_zone.glb',
                      'fps_shooter_game_arena_map_v3.glb']:
             self.paths.add('assets/maps/'+name+'.import')
             self.paths.add('.godot/imported/'+name+'-hash.scn')
@@ -20,8 +20,8 @@ class MapPackTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Loft 17'):
             verify_map_pack(self.paths, include_football=False)
     def test_missing_scene_cannot_ship_with_its_collision(self):
-        self.paths.remove('.godot/imported/village_lowres.glb-hash.scn')
-        with self.assertRaisesRegex(RuntimeError,'imported scene for village'):
+        self.paths.remove('.godot/imported/low_poly_industrial_zone.glb-hash.scn')
+        with self.assertRaisesRegex(RuntimeError,'imported scene for low_poly_industrial_zone'):
             verify_map_pack(self.paths,include_football=False)
     def test_native_requires_stadium_but_web_uses_optional_pack(self):
         verify_map_pack(self.paths,include_football=False)

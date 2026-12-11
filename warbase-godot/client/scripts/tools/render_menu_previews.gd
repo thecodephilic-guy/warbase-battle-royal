@@ -25,9 +25,7 @@ func run() -> void:
 	var views := {
 		"football": [Vector3(90, 100, 130), Vector3(5, 0, 13)],
 		"industrial": [Vector3(28, 16, 36), Vector3(0, 1, 0)],
-		"village": [Vector3(28, 22, 36), Vector3(0, 2, 0)],
 		"arena": [Vector3(-26, 2.75, -3), Vector3(-10, 2, -5)],
-		"dust2": [Vector3(45, 24, 46), Vector3(8, 1, 10)],
 		"nuketown": [Vector3(-32, 20, 30), Vector3(0, 1, 0)],
 		"canyon": [Vector3(42, 25, -40), Vector3(0, 1, 0)],
 		"desert_oasis": [Vector3(30, 18, 28), Vector3(0, 1, 0)],

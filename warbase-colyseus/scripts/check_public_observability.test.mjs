@@ -8,7 +8,7 @@ import express from 'express';
 import { checkPublicApi, parseOptions } from './check_public_observability.mjs';
 import { createOperationsMetricsHandler } from '../src/metrics-handler.ts';
 
-const maps = ['football', 'industrial', 'village', 'arena', 'dust2', 'nuketown', 'canyon', 'desert_oasis'];
+const maps = ['football', 'industrial', 'canyon', 'military_base', 'cosmodrome', 'dam', 'skyline'];
 
 function fixtureFetcher({ mapIds = maps, rooms = [{ id: 'industrial-public', map: 'industrial', playerCount: 2, botCount: 4, capacity: 64 }] } = {}) {
   return async (url, _timeout, headers = {}) => {
@@ -30,7 +30,7 @@ test('public API check validates health, all supported maps, bounded rooms, and 
   const options = parseOptions(['--base-url', 'https://example.test/colyseus'], { OPS_METRICS_TOKEN: 'fixture-secret' });
   const report = await checkPublicApi(options, fixtureFetcher());
   assert.equal(report.ok, true);
-  assert.equal(report.checks.maps.count, 10);
+  assert.equal(report.checks.maps.count, maps.length);
   assert.equal(report.checks.rooms.listed, 1);
   assert.equal(report.checks.metrics.unauthenticatedStatus, 404);
   assert.equal(report.checks.metrics.authorizedStatus, 200);
@@ -38,7 +38,7 @@ test('public API check validates health, all supported maps, bounded rooms, and 
 
 test('public API check rejects unsupported maps and unsafe room lists', async (t) => {
   const options = parseOptions(['--base-url', 'https://example.test/colyseus'], {});
-  await assert.rejects(checkPublicApi(options, fixtureFetcher({ mapIds: [...maps, 'loft'] })), /ten supported playable maps/);
+  await assert.rejects(checkPublicApi(options, fixtureFetcher({ mapIds: [...maps, 'loft'] })), /supported playable maps/);
   await assert.rejects(checkPublicApi(options, fixtureFetcher({ rooms: Array.from({ length: 257 }, (_, i) => ({
     id: `room-${i}`, map: 'industrial', playerCount: 0, botCount: 0, capacity: 64,
   })) })), /256-room safety bound/);

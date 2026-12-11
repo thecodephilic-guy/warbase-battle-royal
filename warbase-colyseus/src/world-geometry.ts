@@ -4,7 +4,7 @@ import { capsuleTriangle, type CapsuleContact } from './capsule-contact.js';
 
 // These IDs exactly match MainMenu.PLAYABLE_MAPS in the Godot client. Keep the
 // list explicit so unsupported maps fail closed instead of receiving fake floors.
-export const PLAYABLE_MAPS = Object.freeze(['football', 'industrial', 'village', 'dust2', 'canyon', 'military_base', 'cosmodrome', 'dam', 'skyline'] as const);
+export const PLAYABLE_MAPS = Object.freeze(['football', 'industrial', 'canyon', 'military_base', 'cosmodrome', 'dam', 'skyline'] as const);
 export type PlayableMap = typeof PLAYABLE_MAPS[number];
 export type Vec3 = readonly [x: number, y: number, z: number];
 
@@ -22,7 +22,19 @@ type BvhNode = {
   left: number; right: number;
   start: number; count: number;
 };
-type RayHit = { fraction: number; normal: Vec3 };
+export type RayHit = { fraction: number; normal: Vec3 };
+
+export interface TraceOutput {
+  hit: boolean;
+  fraction: number;
+  normal: [number, number, number];
+  point: [number, number, number];
+}
+
+export function createTraceOutput(): TraceOutput {
+  return { hit: false, fraction: Infinity, normal: [0, 0, 0], point: [0, 0, 0] };
+}
+
 type GeometryBuffers = { vertices: Float32Array; nodes: BvhNode[]; order: Uint32Array };
 type CollisionScratch = { stack: number[]; candidateTriangles: number[]; fraction: number; normalY: number };
 type CollisionCandidates = readonly number[] | null;
@@ -32,71 +44,103 @@ function canonicalMove(p: Vec3): Vec3 { return p.map(value => Math.floor(value *
 
 function finiteVec(value: Vec3): boolean { return value.length === 3 && value.every(Number.isFinite); }
 
-function rayBox(node: BvhNode, origin: Vec3, delta: Vec3, maxFraction: number): boolean {
+function rayBoxScalar(node: BvhNode, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxFraction: number): boolean {
   let low = 0, high = Math.min(1, maxFraction);
-  for (let axis = 0; axis < 3; axis++) {
-    const min = axis === 0 ? node.minX : axis === 1 ? node.minY : node.minZ;
-    const max = axis === 0 ? node.maxX : axis === 1 ? node.maxY : node.maxZ;
-    const o = origin[axis], d = delta[axis];
-    if (Math.abs(d) < 1e-9) {
-      if (o < min || o > max) return false;
-      continue;
-    }
-    let first = (min - o) / d, last = (max - o) / d;
-    if (first > last) [first, last] = [last, first];
+  if (Math.abs(dx) < 1e-9) {
+    if (ox < node.minX || ox > node.maxX) return false;
+  } else {
+    let first = (node.minX - ox) / dx, last = (node.maxX - ox) / dx;
+    if (first > last) { const tmp = first; first = last; last = tmp; }
+    low = Math.max(low, first); high = Math.min(high, last);
+    if (low > high) return false;
+  }
+  if (Math.abs(dy) < 1e-9) {
+    if (oy < node.minY || oy > node.maxY) return false;
+  } else {
+    let first = (node.minY - oy) / dy, last = (node.maxY - oy) / dy;
+    if (first > last) { const tmp = first; first = last; last = tmp; }
+    low = Math.max(low, first); high = Math.min(high, last);
+    if (low > high) return false;
+  }
+  if (Math.abs(dz) < 1e-9) {
+    if (oz < node.minZ || oz > node.maxZ) return false;
+  } else {
+    let first = (node.minZ - oz) / dz, last = (node.maxZ - oz) / dz;
+    if (first > last) { const tmp = first; first = last; last = tmp; }
     low = Math.max(low, first); high = Math.min(high, last);
     if (low > high) return false;
   }
   return true;
 }
 
-function intersectTriangle(vertices: Float32Array, triangle: number, origin: Vec3, delta: Vec3): RayHit | null {
-  const offset = triangle * 9;
-  const ax = vertices[offset], ay = vertices[offset + 1], az = vertices[offset + 2];
-  const e1x = vertices[offset + 3] - ax, e1y = vertices[offset + 4] - ay, e1z = vertices[offset + 5] - az;
-  const e2x = vertices[offset + 6] - ax, e2y = vertices[offset + 7] - ay, e2z = vertices[offset + 8] - az;
-  const hx = delta[1] * e2z - delta[2] * e2y;
-  const hy = delta[2] * e2x - delta[0] * e2z;
-  const hz = delta[0] * e2y - delta[1] * e2x;
-  const determinant = e1x * hx + e1y * hy + e1z * hz;
-  if (Math.abs(determinant) < 1e-9) return null;
-  const inverse = 1 / determinant;
-  const sx = origin[0] - ax, sy = origin[1] - ay, sz = origin[2] - az;
-  const u = inverse * (sx * hx + sy * hy + sz * hz);
-  if (u < 0 || u > 1) return null;
-  const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
-  const v = inverse * (delta[0] * qx + delta[1] * qy + delta[2] * qz);
-  if (v < 0 || u + v > 1) return null;
-  const fraction = inverse * (e2x * qx + e2y * qy + e2z * qz);
-  if (fraction < 0 || fraction > 1) return null;
-  let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-  const length = Math.hypot(nx, ny, nz);
-  if (length === 0) return null;
-  nx /= length; ny /= length; nz /= length;
-  return { fraction, normal: [nx, ny, nz] };
-}
-
-function raycast(data: GeometryBuffers, from: Vec3, to: Vec3): RayHit | null {
-  if (!finiteVec(from) || !finiteVec(to)) return null;
-  const delta: Vec3 = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+function raycastInto(
+  data: GeometryBuffers,
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  out: TraceOutput,
+  stack: number[]
+): boolean {
   let nearest = 2;
-  let hit: RayHit | null = null;
-  const stack = [0];
+  out.hit = false;
+  out.fraction = 2;
+  stack.length = 0;
+  stack.push(0);
+
+  const { nodes, order, vertices } = data;
   while (stack.length) {
     const nodeIndex = stack.pop()!;
-    const node = data.nodes[nodeIndex];
-    if (!node || !rayBox(node, from, delta, nearest)) continue;
+    const node = nodes[nodeIndex];
+    if (!node || !rayBoxScalar(node, ox, oy, oz, dx, dy, dz, nearest)) continue;
     if (node.count) {
       for (let index = node.start; index < node.start + node.count; index++) {
-        const candidate = intersectTriangle(data.vertices, data.order[index], from, delta);
-        if (candidate && candidate.fraction < nearest) { nearest = candidate.fraction; hit = candidate; }
+        const offset = order[index] * 9;
+        const ax = vertices[offset], ay = vertices[offset + 1], az = vertices[offset + 2];
+        const e1x = vertices[offset + 3] - ax, e1y = vertices[offset + 4] - ay, e1z = vertices[offset + 5] - az;
+        const e2x = vertices[offset + 6] - ax, e2y = vertices[offset + 7] - ay, e2z = vertices[offset + 8] - az;
+        const hx = dy * e2z - dz * e2y, hy = dz * e2x - dx * e2z, hz = dx * e2y - dy * e2x;
+        const determinant = e1x * hx + e1y * hy + e1z * hz;
+        if (Math.abs(determinant) < 1e-9) continue;
+        const inverse = 1 / determinant;
+        const sx = ox - ax, sy = oy - ay, sz = oz - az;
+        const u = inverse * (sx * hx + sy * hy + sz * hz);
+        if (u < 0 || u > 1) continue;
+        const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+        const v = inverse * (dx * qx + dy * qy + dz * qz);
+        if (v < 0 || u + v > 1) continue;
+        const fraction = inverse * (e2x * qx + e2y * qy + e2z * qz);
+        if (fraction < 0 || fraction >= nearest || fraction > 1) continue;
+        let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+        const length = Math.hypot(nx, ny, nz);
+        if (length === 0) continue;
+        nearest = fraction;
+        out.hit = true;
+        out.fraction = fraction;
+        out.normal[0] = nx / length;
+        out.normal[1] = ny / length;
+        out.normal[2] = nz / length;
       }
     } else {
       if (node.left >= 0) stack.push(node.left);
       if (node.right >= 0) stack.push(node.right);
     }
   }
-  return hit;
+
+  if (out.hit) {
+    out.point[0] = ox + dx * out.fraction;
+    out.point[1] = oy + dy * out.fraction;
+    out.point[2] = oz + dz * out.fraction;
+    return true;
+  }
+  return false;
+}
+
+function raycast(data: GeometryBuffers, from: Vec3, to: Vec3): RayHit | null {
+  if (!finiteVec(from) || !finiteVec(to)) return null;
+  const out = createTraceOutput();
+  const stack = [0];
+  const hit = raycastInto(data, from[0], from[1], from[2], to[0] - from[0], to[1] - from[1], to[2] - from[2], out, stack);
+  if (!hit) return null;
+  return { fraction: out.fraction, normal: out.normal };
 }
 
 function testCollisionTriangle(data: GeometryBuffers, triangle: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, scratch: CollisionScratch): void {
@@ -220,10 +264,28 @@ export class WorldGeometry {
     return capsuleTriangle(at,radius,height,triangle<0?this.flightPropVertices:this.buffers.vertices,triangle<0?-triangle-1:triangle,margin);
   }
 
+  traceInto(from: Vec3, to: Vec3, out: TraceOutput, stack?: number[]): boolean {
+    if (!finiteVec(from) || !finiteVec(to)) {
+      out.hit = false;
+      out.fraction = Infinity;
+      return false;
+    }
+    const leased = stack ?? this.leaseStack();
+    const hit = raycastInto(
+      this.buffers,
+      from[0], from[1], from[2],
+      to[0] - from[0], to[1] - from[1], to[2] - from[2],
+      out,
+      leased
+    );
+    if (!stack) this.releaseStack(leased);
+    return hit;
+  }
+
   trace(from: Vec3, to: Vec3): (RayHit & { point: Vec3 }) | null {
-    const hit = raycast(this.buffers, from, to);
-    if (!hit) return null;
-    return { ...hit, point: [from[0] + (to[0] - from[0]) * hit.fraction, from[1] + (to[1] - from[1]) * hit.fraction, from[2] + (to[2] - from[2]) * hit.fraction] };
+    const out = createTraceOutput();
+    if (!this.traceInto(from, to, out)) return null;
+    return { fraction: out.fraction, normal: out.normal, point: out.point };
   }
 
   private collisionRaycast(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, candidates?: CollisionCandidates): CollisionScratch {
@@ -500,6 +562,7 @@ export const INDUSTRIAL_NAV_STEP = INDUSTRIAL_GEOMETRY.navStep;
 
 // Backward-compatible Industrial wrappers for existing hit/combat code and tests.
 export const traceIndustrial = (from: Vec3, to: Vec3): (RayHit & { point: Vec3 }) | null => INDUSTRIAL_GEOMETRY.trace(from, to);
+export const traceIntoIndustrial = (from: Vec3, to: Vec3, out: TraceOutput, stack?: number[]): boolean => INDUSTRIAL_GEOMETRY.traceInto(from, to, out, stack);
 export const rayBlocked = (from: Vec3, to: Vec3): boolean => INDUSTRIAL_GEOMETRY.rayBlocked(from, to);
 export const floorHeight = (x: number, z: number, fromY = 100): number | undefined => INDUSTRIAL_GEOMETRY.floorHeight(x, z, fromY);
 export const resolveIndustrialMove = (from: Vec3, to: Vec3, radius = 0.4, height = 1.8): Vec3 => INDUSTRIAL_GEOMETRY.resolveMove(from, to, radius, height);

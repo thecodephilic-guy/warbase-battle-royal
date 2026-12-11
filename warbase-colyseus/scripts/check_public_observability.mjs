@@ -5,8 +5,9 @@ import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 
 const PLAYABLE_MAPS = [
-  'football', 'industrial', 'village', 'arena',
-  'dust2', 'nuketown', 'canyon', 'desert_oasis',
+  'football', 'industrial',
+  'canyon', 'military_base',
+  'cosmodrome', 'dam', 'skyline',
 ];
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -68,7 +69,7 @@ export async function checkPublicApi(options, fetcher = getJson) {
   requireStatus(maps, 200, '/api/maps');
   const ids = Array.isArray(maps.json?.maps) ? maps.json.maps.map((map) => map?.id) : [];
   if (PLAYABLE_MAPS.some((id) => !ids.includes(id)) || ids.some((id) => !PLAYABLE_MAPS.includes(id)))
-    throw new Error('/api/maps did not match the ten supported playable maps');
+    throw new Error('/api/maps did not match the supported playable maps');
 
   const rooms = await fetcher(new URL('api/rooms', options.baseUrl), options.timeoutMs);
   requireStatus(rooms, 200, '/api/rooms');

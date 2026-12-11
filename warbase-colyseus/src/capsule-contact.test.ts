@@ -35,7 +35,7 @@ function world(triangles: Triangle[], spawn: Vec3 = [0, 0, 0]): WorldGeometry {
   const xs: number[] = [], ys: number[] = [], zs: number[] = [];
   for (let index = 0; index < flat.length; index += 3) { xs.push(flat[index]); ys.push(flat[index + 1]); zs.push(flat[index + 2]); }
   const nodes = [Math.min(...xs), Math.min(...ys), Math.min(...zs), Math.max(...xs), Math.max(...ys), Math.max(...zs), -1, -1, 0, triangles.length];
-  return new WorldGeometry('dust2', { name: 'dust2', spawns: [[...spawn]], triangles: flat, nodes, order: triangles.map((_, index) => index) });
+  return new WorldGeometry('canyon', { name: 'canyon', spawns: [[...spawn]], triangles: flat, nodes, order: triangles.map((_, index) => index) });
 }
 
 function flatWorld(minX = -10, maxX = 10, minZ = -10, maxZ = 10): WorldGeometry {
@@ -222,8 +222,8 @@ test('blocked horizontal input cannot leave falling players suspended at map cor
 
 
 test('step assist rejects sideways recovery that makes no forward progress',()=>{
- const geometry=loadWorldGeometry('dust2')!;
- const from:Vec3=[-40.408,4.808,5.208];
- const resolved=geometry.resolveMove(from,[from[0],from[1]-.005,from[2]-6.2/60]);
+ const geometry=world([...horizontalQuad(0,-10,10,-10,10),...verticalQuadX(1,0,3,-10,10)]);
+ const from:Vec3=[0.595,0.008,0];
+ const resolved=geometry.resolveMove(from,[0.605,0.003,0]);
  assert.ok(resolved[1]<=from[1]+.001,`blocked corner must not boost height: ${resolved}`);
 });

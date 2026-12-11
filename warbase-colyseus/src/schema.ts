@@ -41,6 +41,7 @@ export class PlayerState extends schema({
   mobility_mode: t.string().default("heli"),
   primary_payload: t.string().default("").view(PRESENTATION_VIEW_TAG),
   secondary_payload: t.string().default("").view(PRESENTATION_VIEW_TAG),
+  tertiary_payload: t.string().default("").view(PRESENTATION_VIEW_TAG),
   reserve_ammo: t.number().default(90).view(PRIVATE_VIEW_TAG),
   last_shot_id: t.number().default(0).view(PRIVATE_VIEW_TAG),
 }, 'PlayerStateBase') {}

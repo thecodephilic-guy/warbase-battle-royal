@@ -13,7 +13,8 @@ config_version=5
 config/name="WarBase Battle Royale"
 config/description="WarBase Conquest FPS with online human/AI teams, selectable weapons, optics and vehicles; offline practice available."
 run/main_scene="res://scenes/Main.tscn"
-run/max_fps=0
+run/max_fps=60
+run/max_fps.web=0
 config/features=PackedStringArray("4.7", "GL Compatibility")
 boot_splash/bg_color=Color(0.024, 0.031, 0.047, 1)
 boot_splash/show_image=true
@@ -25,6 +26,7 @@ boot_splash/use_filter=true
 
 GameState="*res://scripts/core/GameState.gd"
 Audio="*res://scripts/core/AudioManager.gd"
+CrazySDK="*res://scripts/core/CrazySDK.gd"
 
 [display]
 
@@ -171,25 +173,30 @@ common/physics_interpolation=true
 [rendering]
 
 renderer/rendering_method="forward_plus"
+renderer/rendering_method.macos="mobile"
 renderer/rendering_method.web="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 scaling_3d/mode=0
 scaling_3d/scale=1.0
-scaling_3d/fsr_sharpness=0.0
+scaling_3d/fsr_sharpness=0.2
 scaling_3d/mode.web=0
 scaling_3d/scale.web=1.0
-anti_aliasing/quality/msaa_3d=2
-anti_aliasing/quality/screen_space_aa=1
+anti_aliasing/quality/msaa_3d=1
+anti_aliasing/quality/screen_space_aa=0
+anti_aliasing/quality/screen_space_aa.web=0
 textures/default_filters/anisotropic_filtering_level=8
 textures/default_filters/anisotropic_filtering_level.web=4
 textures/canvas_textures/default_texture_filter=3
 textures/vram_compression/import_s3tc_bptc=true
 textures/vram_compression/import_etc2_astc=true
-lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/size=2048
 lights_and_shadows/directional_shadow/size.web=2048
-lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality.macos=1
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality.windows=1
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality.web=1
 environment/ssao/quality=2
 environment/ssao/half_size=true
 environment/screen_space_reflection/roughness_quality=1
 environment/defaults/default_clear_color=Color(0.04, 0.05, 0.08, 1)
+occlusion_culling/use_occlusion_culling=true

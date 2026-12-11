@@ -4,6 +4,8 @@ extends Node3D
 
 var spawn_points: Array[Vector3] = []
 var _active_map := "industrial"
+var _env: Environment = null
+var _sun: DirectionalLight3D = null
 
 const JEEP_SCENE: PackedScene = preload("res://scenes/CombatJeep.tscn")
 
@@ -44,12 +46,10 @@ func _theme_football(inst: Node3D) -> void:
 			rear.material_override = mi.get_active_material(0)
 			mi.add_child(rear)
 
-const RESTORED_MAPS := ["dust2","canyon","military_base"]
+const RESTORED_MAPS := ["canyon","military_base"]
 const MAP_GLBS := {
 	"industrial":"res://assets/maps/low_poly_industrial_zone.glb",
 	"football":"res://assets/maps/football.glb",
-	"village":"res://assets/maps/village_lowres.glb",
-	"dust2":"res://assets/maps/restored/dust2.scn",
 	"canyon":"res://assets/maps/restored/canyon.scn",
 	"military_base":"res://assets/maps/restored/military_base.scn",
 	"cosmodrome":"res://assets/maps/cosmodrome.scn",
@@ -73,6 +73,9 @@ func _build_restored(root_node: Node3D, map_id: String) -> void:
 		if shape.shape is ConcavePolygonShape3D: shape.shape.backface_collision=true
 	for light in root_node.find_children("*","Light3D",true,false):
 		if not light is DirectionalLight3D: light.shadow_enabled=false
+
+func _exit_tree() -> void:
+	_sanitized_mat_cache.clear()
 
 func build(map_name: String) -> Array[Vector3]:
 	_active_map = map_name
@@ -101,7 +104,7 @@ func build(map_name: String) -> Array[Vector3]:
 			var inst := glb.instantiate() as Node3D
 			inst.name = "GLBMap"
 			root.add_child(inst)
-			_add_trimesh_collision(inst, key in ["football", "village", "cosmodrome", "dam", "skyline"])
+			_add_trimesh_collision(inst, key in ["football", "cosmodrome", "dam", "skyline"])
 			_sanitize_glb_materials(inst)
 			if key == "football": _theme_football(inst)
 			
@@ -120,6 +123,24 @@ func build(map_name: String) -> Array[Vector3]:
 				"football":
 					extent = 110.0
 					center = Vector3.ZERO
+					var apron := MeshInstance3D.new()
+					apron.name = "StadiumApron"
+					var apron_mesh := BoxMesh.new()
+					apron_mesh.size = Vector3(500.0, 1.0, 500.0)
+					apron.mesh = apron_mesh
+					apron.position.y = -2.0
+					var apron_mat := StandardMaterial3D.new()
+					apron_mat.albedo_color = Color(0.11, 0.12, 0.13)
+					apron_mat.roughness = 0.92
+					apron.material_override = apron_mat
+					var apron_body := StaticBody3D.new()
+					var apron_col := CollisionShape3D.new()
+					var apron_shape := BoxShape3D.new()
+					apron_shape.size = Vector3(500.0, 1.0, 500.0)
+					apron_col.shape = apron_shape
+					apron_body.add_child(apron_col)
+					apron.add_child(apron_body)
+					root.add_child(apron)
 					spawn_points = [
 						Vector3(-15, 3.7421, -25), Vector3(15, 3.7421, -25),
 						Vector3(-15, 3.7421, 25), Vector3(15, 3.7421, 25),
@@ -150,26 +171,6 @@ func build(map_name: String) -> Array[Vector3]:
 						Vector3(12.0, 1.3, -12.0),
 						Vector3(-12.0, 1.3, 12.0),
 						Vector3(12.0, 1.3, 12.0),
-					]
-				"village":
-					extent = 130.0
-					center = Vector3(0.0, 0.0, -20.0)
-					# Spawn jeeps in wide open road lanes with >10m clearance away from props & buildings
-					_spawn_jeep(Vector3(35.0, 0.5, -20.0), PI, root)
-					_spawn_jeep(Vector3(-35.0, 0.5, -20.0), 0.0, root)
-					spawn_points = [
-						Vector3(-14.0, 0.08, -8.0),
-						Vector3(18.0, 0.08, 8.0),
-						Vector3(-8.0, 0.08, -14.0),
-						Vector3(8.0, 0.3506, 18.0),
-						Vector3(-25.0, 0.08, 10.0),
-						Vector3(25.0, 0.08, -10.0),
-						Vector3(0.0, 0.08, -12.0),
-						Vector3(0.0, 0.08, 12.0),
-						Vector3(-13.6464, 0.3838, 16.3536),
-						Vector3(14.0, 0.08, -16.0),
-						Vector3(-6.0, 0.08, 2.0),
-						Vector3(6.0, 0.08, -2.0),
 					]
 				"cosmodrome":
 					extent = 90.0
@@ -238,17 +239,45 @@ func build(map_name: String) -> Array[Vector3]:
 
 func _sanitize_glb_materials(node: Node) -> void:
 	if node is MeshInstance3D and node.mesh:
-		for surface in node.mesh.get_surface_count():
-			var original: Material = node.get_active_material(surface)
+		var mi := node as MeshInstance3D
+		for surface in mi.mesh.get_surface_count():
+			var original: Material = mi.get_active_material(surface)
 			if original is StandardMaterial3D:
 				var key := original.get_instance_id()
 				if not _sanitized_mat_cache.has(key):
 					var material: StandardMaterial3D = original.duplicate()
-					material.texture_filter=BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-					material.cull_mode=BaseMaterial3D.CULL_DISABLED
-					_sanitized_mat_cache[key]=material
-				node.set_surface_override_material(surface,_sanitized_mat_cache[key])
+					material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+					# Preserve original GLB cull_mode so solid geometry keeps hardware backface culling (CULL_BACK)
+					_sanitized_mat_cache[key] = material
+				mi.set_surface_override_material(surface, _sanitized_mat_cache[key])
+		_optimize_static_mesh_instance(mi)
 	for child in node.get_children(): _sanitize_glb_materials(child)
+
+func _optimize_static_mesh_instance(mi: MeshInstance3D) -> void:
+	if mi.get_parent() is VehicleBody3D or mi.get_parent() is CharacterBody3D:
+		return
+	var aabb := mi.get_aabb()
+	var sc := mi.global_transform.basis.get_scale()
+	var sz := Vector3(aabb.size.x * sc.x, aabb.size.y * sc.y, aabb.size.z * sc.z)
+	var max_dim := maxf(sz.x, maxf(sz.y, sz.z))
+	var nm := mi.name.to_lower()
+	var p_nm := mi.get_parent().name.to_lower() if mi.get_parent() else ""
+	# Skip shadow casting on tiny props and ultra-dense thin street furniture (lamps/chairs/foliage)
+	if max_dim < 1.3 or nm.contains("lamp") or p_nm.contains("lamp") or nm.contains("chair") or p_nm.contains("chair") \
+		or nm.contains("bench") or p_nm.contains("bench") or nm.contains("grass") or nm.contains("leaf") or nm.contains("leaves") \
+		or nm == "object_15" or nm == "object_16" or nm == "object_18":
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if max_dim < 1.2:
+		mi.visibility_range_end = 75.0
+	# Add lightweight BoxOccluder3D blockers for standalone opaque cargo containers / crates
+	if (nm.contains("container") or nm.contains("cargo") or nm.contains("集装箱")) \
+		and sz.x >= 2.0 and sz.y >= 2.0 and sz.z >= 2.0 and max_dim <= 24.0:
+		var occ := OccluderInstance3D.new()
+		var box := BoxOccluder3D.new()
+		box.size = aabb.size * 0.92
+		occ.occluder = box
+		occ.position = aabb.position + aabb.size * 0.5
+		mi.add_child(occ)
 
 func _add_trimesh_collision(n: Node, exact: bool = false) -> void:
 	if n is MeshInstance3D:
@@ -314,15 +343,7 @@ func _build_sky(root: Node3D, map_name: String = "industrial") -> void:
 	var pm := ProceduralSkyMaterial.new()
 	sky.process_mode = Sky.PROCESS_MODE_QUALITY
 	
-	if map_name == "village":
-		# Alpine Natural Daylight
-		pm.sky_top_color = Color(0.24, 0.34, 0.46)
-		pm.sky_horizon_color = Color(0.70, 0.74, 0.78)
-		pm.ground_horizon_color = Color(0.40, 0.42, 0.40)
-		pm.ground_bottom_color = Color(0.12, 0.12, 0.10)
-		pm.sun_angle_max = 32.0
-		pm.sun_curve = 0.08
-	elif map_name in ["dust2", "warzone", "desert_road", "canyon", "desert_oasis"]:
+	if map_name in ["warzone", "desert_road", "canyon", "desert_oasis"]:
 		# Arid Cinematic Desert (Muted sand haze, desaturated sky)
 		pm.sky_top_color = Color(0.25, 0.36, 0.48)
 		pm.sky_horizon_color = Color(0.76, 0.73, 0.68)
@@ -388,8 +409,9 @@ func _build_sky(root: Node3D, map_name: String = "industrial") -> void:
 	
 	# Screen Space Ambient Occlusion for grounded contact shadows under vehicles & structures
 	var is_desktop := not OS.has_feature("web")
+	var supports_fp_effects := DisplayServer.get_name() == "headless" or RenderingServer.get_current_rendering_method() == "forward_plus"
 	var quality: String = GameState.graphics_quality if GameState != null else "high"
-	env.ssao_enabled = is_desktop and quality != "low"
+	env.ssao_enabled = is_desktop and supports_fp_effects and quality in ["high", "ultra"]
 	env.ssao_radius = 1.25
 	env.ssao_intensity = 1.75
 	env.ssao_power = 1.35
@@ -397,26 +419,25 @@ func _build_sky(root: Node3D, map_name: String = "industrial") -> void:
 	env.ssao_horizon = 0.06
 	
 	# Screen Space Indirect Lighting (Fast diffuse bounce) - Gated to ultra to eliminate compute thermal load
-	env.ssil_enabled = is_desktop and quality in ["ultra"]
+	env.ssil_enabled = is_desktop and supports_fp_effects and quality in ["ultra"]
 	env.ssil_radius = 2.4
 	env.ssil_intensity = 0.55
 	
-	# Screen Space Reflections (Glossy metal armor & wet road reflections)
-	env.ssr_enabled = is_desktop and quality in ["medium", "high", "ultra"]
+	# Screen Space Reflections (Reserve expensive 32-step raymarch for ultra only)
+	env.ssr_enabled = is_desktop and supports_fp_effects and quality in ["ultra"]
 	env.ssr_max_steps = 32
 	env.ssr_fade_in = 0.15
 	env.ssr_fade_out = 1.8
 	env.ssr_depth_tolerance = 0.25
 	
-	# SDFGI: Real-Time Ray-Marched Global Illumination
-	if is_desktop and quality in ["ultra"]:
-		env.sdfgi_enabled = true
-		env.sdfgi_use_occlusion = true
-		env.sdfgi_bounce_feedback = 0.45
-		env.sdfgi_cascades = 4
-		env.sdfgi_min_cell_size = 0.35
-		env.sdfgi_cascade0_distance = 14.0
-		env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
+	# SDFGI: Real-Time Ray-Marched Global Illumination (always configure parameters for live Ultra toggle)
+	env.sdfgi_use_occlusion = true
+	env.sdfgi_bounce_feedback = 0.45
+	env.sdfgi_cascades = 4
+	env.sdfgi_min_cell_size = 0.35
+	env.sdfgi_cascade0_distance = 14.0
+	env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
+	env.sdfgi_enabled = is_desktop and supports_fp_effects and quality in ["ultra"]
 	
 	# Subtle Tactical Evening Bloom (Sun specular glints, vehicle headlights, muzzle flashes)
 	env.glow_enabled = is_desktop
@@ -428,7 +449,7 @@ func _build_sky(root: Node3D, map_name: String = "industrial") -> void:
 	
 	# Cohesive Natural Atmospheric Fog (Matches horizon sky color)
 	env.fog_enabled = true
-	if map_name in ["dust2", "warzone", "desert_road", "canyon", "desert_oasis"]:
+	if map_name in ["warzone", "desert_road", "canyon", "desert_oasis"]:
 		env.fog_light_color = Color(0.74, 0.72, 0.68)
 		env.fog_density = 0.0005 if map_name == "canyon" else 0.00075
 	elif map_name == "cosmodrome":
@@ -446,28 +467,25 @@ func _build_sky(root: Node3D, map_name: String = "industrial") -> void:
 	env.fog_light_energy = 0.55
 	env.fog_aerial_perspective = 0.70
 	
-	# 3D Froxel Ray-Marched Volumetric Fog (God rays piercing through cranes & structures)
-	if is_desktop and quality in ["ultra"]:
-		env.volumetric_fog_enabled = true
-		env.volumetric_fog_density = 0.0065
-		env.volumetric_fog_albedo = env.fog_light_color
-		env.volumetric_fog_emission_energy = 0.04
-		env.volumetric_fog_anisotropy = 0.35
-		env.volumetric_fog_temporal_reprojection_enabled = true
-		env.volumetric_fog_temporal_reprojection_amount = 0.92
-		env.volumetric_fog_ambient_inject = 0.15
+	# 3D Froxel Ray-Marched Volumetric Fog (always configure parameters for live Ultra toggle)
+	env.volumetric_fog_density = 0.0065
+	env.volumetric_fog_albedo = env.fog_light_color
+	env.volumetric_fog_emission_energy = 0.04
+	env.volumetric_fog_anisotropy = 0.35
+	env.volumetric_fog_temporal_reprojection_enabled = true
+	env.volumetric_fog_temporal_reprojection_amount = 0.92
+	env.volumetric_fog_ambient_inject = 0.15
+	env.volumetric_fog_enabled = is_desktop and supports_fp_effects and quality in ["ultra"]
 	
 	var hemi := WorldEnvironment.new()
 	hemi.environment = env
+	_env = env
 	root.add_child(hemi)
 	
 	# Directional Sunlight: Natural daylight (5600K-5800K), soft balanced warm white
 	var sun := DirectionalLight3D.new()
-	if map_name == "village":
-		sun.rotation = Vector3(deg_to_rad(-18.0), deg_to_rad(52.0), 0)
-		sun.light_energy = 1.45
-		sun.light_color = Color(1.0, 0.97, 0.92)
-	elif map_name == "arena":
+	_sun = sun
+	if map_name == "arena":
 		sun.rotation = Vector3(deg_to_rad(-24.0), deg_to_rad(-120.0), 0)
 		sun.light_energy = 1.35
 		sun.light_color = Color(0.98, 0.98, 1.0)
@@ -475,10 +493,6 @@ func _build_sky(root: Node3D, map_name: String = "industrial") -> void:
 		sun.rotation = Vector3(deg_to_rad(-20.0), deg_to_rad(-55.0), 0)
 		sun.light_energy = 1.45
 		sun.light_color = Color(1.0, 0.97, 0.92)
-	elif map_name == "dust2":
-		sun.rotation = Vector3(deg_to_rad(-22.0), deg_to_rad(-48.0), 0)
-		sun.light_energy = 1.50
-		sun.light_color = Color(1.0, 0.96, 0.90)
 	elif map_name in ["canyon", "warzone", "desert_road", "desert_oasis"]:
 		sun.rotation = Vector3(deg_to_rad(-20.0), deg_to_rad(-35.0), 0)
 		sun.light_energy = 1.50
@@ -500,20 +514,36 @@ func _build_sky(root: Node3D, map_name: String = "industrial") -> void:
 		sun.light_energy = 1.45
 		sun.light_color = Color(1.0, 0.97, 0.92)
 		
-	# Cascaded PCSS Soft Directional Shadows
+	# 2-split CSM on desktop high/medium halves shadow draw/vertex passes while boosting close texel density; 4-split reserved for ultra.
 	sun.shadow_enabled = is_desktop and map_name != "football" and quality != "low"
-	sun.directional_shadow_max_distance = 80.0
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 80.0 if quality == "ultra" else 62.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if quality == "ultra" else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_blend_splits = true
-	sun.directional_shadow_split_1 = 0.08
+	sun.directional_shadow_split_1 = 0.08 if quality == "ultra" else 0.25
 	sun.directional_shadow_split_2 = 0.22
 	sun.directional_shadow_split_3 = 0.50
-	sun.directional_shadow_fade_start = 0.8
+	sun.directional_shadow_fade_start = 0.8 if quality == "ultra" else 0.78
 	sun.shadow_bias = 0.035
 	sun.shadow_normal_bias = 2.0
 	sun.shadow_opacity = 0.88
-	sun.shadow_blur = 1.2
+	sun.shadow_blur = 1.2 if quality == "ultra" else 0.8
 	root.add_child(sun)
+
+func apply_quality(quality: String) -> void:
+	var is_desktop := not OS.has_feature("web")
+	var supports_fp_effects := DisplayServer.get_name() == "headless" or RenderingServer.get_current_rendering_method() == "forward_plus"
+	if is_instance_valid(_env):
+		_env.ssao_enabled = is_desktop and supports_fp_effects and quality in ["high", "ultra"]
+		_env.ssil_enabled = is_desktop and supports_fp_effects and quality in ["ultra"]
+		_env.ssr_enabled = is_desktop and supports_fp_effects and quality in ["ultra"]
+		_env.sdfgi_enabled = is_desktop and supports_fp_effects and quality in ["ultra"]
+		_env.volumetric_fog_enabled = is_desktop and supports_fp_effects and quality in ["ultra"]
+	if is_instance_valid(_sun):
+		_sun.shadow_enabled = is_desktop and _active_map != "football" and quality != "low"
+		_sun.directional_shadow_max_distance = 80.0 if quality == "ultra" else 62.0
+		_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if quality == "ultra" else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		_sun.directional_shadow_split_1 = 0.08 if quality == "ultra" else 0.25
+		_sun.shadow_blur = 1.2 if quality == "ultra" else 0.8
 
 
 func apply_time_of_day(preset: String) -> void:
@@ -536,7 +566,7 @@ func apply_time_of_day(preset: String) -> void:
 		environment.ambient_light_sky_contribution = 0.65
 		environment.ambient_light_color = profile[1]
 		environment.ambient_light_energy = profile[5]
-		var arid := _active_map in ["dust2", "canyon"]
+		var arid := _active_map == "canyon"
 		var haze_color: Color = profile[1]
 		if arid: haze_color = haze_color.lerp(Color("7a7368"), 0.16)
 		environment.fog_light_color = haze_color

@@ -3,7 +3,6 @@ extends SceneTree
 const MAPS = [
 	"cosmodrome",
 	"industrial",
-	"village",
 	"city",
 	"canyon"
 ]

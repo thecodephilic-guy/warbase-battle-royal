@@ -6,7 +6,7 @@ func check(ok: bool, message: String) -> void:
 	if not ok: failures += 1
 	print("PASS: " if ok else "FAIL: ", message)
 func run() -> void:
-	for id in ["dust2", "canyon"]:
+	for id in ["canyon"]:
 		var builder = load("res://scripts/maps/MapBuilder.gd").new()
 		root.add_child(builder)
 		var spawns: Array = builder.build(id)

@@ -149,8 +149,8 @@ def main() -> int:
             "assets/data/industrial.json.gz",
         }
         playable_maps = (
-            "football", "industrial", "village",
-            "dust2", "canyon", "military_base",
+            "football", "industrial",
+            "canyon", "military_base",
             "cosmodrome", "dam", "skyline",
         )
         required_paths.update(f"assets/data/maps/{map_name}.json.gz" for map_name in playable_maps)

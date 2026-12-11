@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { performance } from 'node:perf_hooks';
-import { INDUSTRIAL_SPAWNS, floorHeight, loadWorldGeometry, normalizeMapId, PLAYABLE_MAPS, rayBlocked, resolveIndustrialMove, settledVerticalVelocity, type Vec3, type WorldGeometry } from './world-geometry.js';
+import { INDUSTRIAL_SPAWNS, createTraceOutput, floorHeight, loadWorldGeometry, normalizeMapId, PLAYABLE_MAPS, rayBlocked, resolveIndustrialMove, settledVerticalVelocity, type Vec3, type WorldGeometry } from './world-geometry.js';
 
 const fixtures = JSON.parse(readFileSync(new URL('./data/geometry-fixtures.json', import.meta.url), 'utf8')) as {
   rays: Array<{ name: string; from: number[]; to: number[]; blocked: boolean }>;
@@ -130,6 +130,22 @@ test('shared TS/Godot ray and movement fixtures stay deterministic', () => {
   }
 });
 
+test('traceInto matches trace across ray fixtures and randomized segments', () => {
+  const geometry = loadWorldGeometry('industrial')!;
+  const out = createTraceOutput();
+  for (const fixture of fixtures.rays) {
+    const from = fixture.from as [number, number, number], to = fixture.to as [number, number, number];
+    const hit = geometry.trace(from, to);
+    const hitInto = geometry.traceInto(from, to, out);
+    assert.equal(hitInto, hit !== null, `hit mismatch for ${fixture.name}`);
+    if (hit) {
+      assert.ok(Math.abs(out.fraction - hit.fraction) < 1e-6, `fraction mismatch for ${fixture.name}`);
+      assert.ok(Math.hypot(out.normal[0] - hit.normal[0], out.normal[1] - hit.normal[1], out.normal[2] - hit.normal[2]) < 1e-5, `normal mismatch for ${fixture.name}`);
+      assert.ok(Math.hypot(out.point[0] - hit.point[0], out.point[1] - hit.point[1], out.point[2] - hit.point[2]) < 1e-5, `point mismatch for ${fixture.name}`);
+    }
+  }
+});
+
 test('allocation-light BVH collision queries match the reference trace for shared rays and floors', () => {
   const geometry = loadWorldGeometry('industrial')!;
   for (const fixture of fixtures.rays) {
@@ -208,16 +224,16 @@ test('all selectable maps load independent authored geometry and match the share
     assert.ok(Math.hypot(actual[0] - fixture.move.expected[0], actual[1] - fixture.move.expected[1], actual[2] - fixture.move.expected[2]) < 0.001, `${fixture.map}: ${actual}`);
   }
   const industrial = loadWorldGeometry('industrial')!;
-  const village = loadWorldGeometry('village')!;
-  assert.notEqual(industrial, village);
+  const canyon = loadWorldGeometry('canyon')!;
+  assert.notEqual(industrial, canyon);
   assert.equal(industrial.spawns[0][0], -22);
-  assert.ok(village.spawns[0][0] !== industrial.spawns[0][0]);
+  assert.ok(canyon.spawns[0][0] !== industrial.spawns[0][0]);
   assert.equal(loadWorldGeometry(' INDUSTRIAL '), industrial);
 });
 
 test('original map spawns stand above their authored ground and settle without embedding', () => {
   let settled = 0;
-  for (const map of ['industrial', 'village', 'dust2', 'canyon', 'dam']) {
+  for (const map of ['industrial', 'cosmodrome', 'canyon', 'dam']) {
     const geometry = loadWorldGeometry(map)!;
     for (const spawn of geometry.spawns) {
       const floor = geometry.floorHeight(spawn[0], spawn[2], spawn[1] + 0.01);

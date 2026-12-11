@@ -141,6 +141,32 @@ func run() -> void:
 	var right_muzzle := friendly.to_local(friendly.get_muzzle_global())
 	check(left_muzzle.x < 0.0 and right_muzzle.x > 0.0 and friendly.get_node("WeaponTurret/PrimaryLeft") == left_mount and friendly.get_node("WeaponTurret/SecondaryRight") == right_mount,
 		"both payloads stay mounted while the active muzzle switches sides")
+	# Tertiary-only switch regression on tracked chassis
+	friendly.set_chassis("tracked")
+	friendly.set_loadout("m4", "pistol", "m4", "hmg")
+	await get_tree().process_frame
+	var initial_center := friendly.get_node_or_null("WeaponTurret/TertiaryCenter")
+	check(initial_center != null and friendly.get_tertiary_weapon() == "hmg",
+		"tracked chassis builds center mount for hmg tertiary")
+	var initial_center_id: int = initial_center.get_instance_id() if initial_center else -1
+	# Switch only the tertiary weapon (primary and secondary remain unchanged)
+	friendly.set_loadout("m4", "pistol", "m4", "aim9")
+	await get_tree().process_frame
+	var updated_center := friendly.get_node_or_null("WeaponTurret/TertiaryCenter")
+	check(updated_center != null and friendly.get_tertiary_weapon() == "aim9",
+		"tertiary ID updated to aim9")
+	check(updated_center != null and updated_center.get_instance_id() != initial_center_id,
+		"center mount geometry rebuilt on tertiary-only loadout switch")
+	friendly.set_weapon("aim9")
+	check(friendly.get_active_weapon() == "aim9" and friendly.get_payload() == updated_center.get_child(0),
+		"selecting tertiary activates rebuilt center mount payload")
+	# Also test prepare_payloads tertiary-only switch
+	var aim9_center_id: int = updated_center.get_instance_id()
+	friendly.prepare_payloads("m4", "pistol", "m4", "laser")
+	await get_tree().process_frame
+	var laser_center := friendly.get_node_or_null("WeaponTurret/TertiaryCenter")
+	check(laser_center != null and friendly.get_tertiary_weapon() == "laser" and laser_center.get_instance_id() != aim9_center_id,
+		"prepare_payloads rebuilds center mount on tertiary-only change")
 	friendly.set_chassis("heli")
 	await get_tree().process_frame
 	var friendly_player := friendly.find_child("AnimationPlayer", true, false) as AnimationPlayer
@@ -179,6 +205,29 @@ func run() -> void:
 	remote.apply_sdk_pose({"x": 1.0, "y": 2.0, "z": 3.0, "rx": 0.0, "ry": 0.0, "rz": 0.0, "rw": 1.0, "pose_time_ms": 1000})
 	check(remote.global_position.is_equal_approx(Vector3(1.0, 2.0, 3.0)) and remote.sdk_pose_driven,
 		"SDK pose applies at the centered drone root while preserving the remote API")
+
+	var tracked := DroneVisual.new()
+	add_child(tracked)
+	tracked.configure(true, "ak47", "tracked")
+	var init_track_writes: int = tracked._track_update_count
+	check(init_track_writes == 2, "tracked drone initializes both track belts on build")
+	for _i in range(5):
+		await get_tree().process_frame
+		tracked.apply_motion(Vector3.ZERO, 0.0, 0.0, false)
+	check(tracked._track_update_count == init_track_writes, "stationary tracked drone performs zero extra tread writes")
+	await get_tree().process_frame
+	tracked.apply_motion(Vector3(0.0, 0.0, -0.05), 0.0, 0.0, false)
+	check(tracked._track_update_count > init_track_writes, "tiny forward movement updates tracked treads")
+	var after_tiny: int = tracked._track_update_count
+	await get_tree().process_frame
+	tracked.apply_motion(Vector3(0.0, 0.0, 2.0), 0.0, 0.0, false)
+	check(tracked._track_update_count > after_tiny, "reversing movement updates tracked treads")
+	var after_rev: int = tracked._track_update_count
+	await get_tree().process_frame
+	tracked.apply_motion(Vector3.ZERO, 0.6, 0.0, false)
+	check(tracked._track_update_count > after_rev, "turning in place updates tracked treads")
+	tracked.free()
+
 	remote.free()
 	friendly.free()
 	enemy.free()

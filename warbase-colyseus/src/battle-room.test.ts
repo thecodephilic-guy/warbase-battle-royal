@@ -6,7 +6,7 @@ import { WebSocketTransport } from '@colyseus/ws-transport';
 import { ColyseusTestServer } from '@colyseus/testing';
 import type { Client } from 'colyseus';
 import { RewindView } from '@colyseus/core/Rewind';
-import { activeRooms, aimDirection, BattleRoom, damageForZone, movementVelocity } from './battle-room.js';
+import { activeRooms, aimDirection, BattleRoom, damageForZone, movementVelocity, resolveServerPatchRateHz } from './battle-room.js';
 import { processOperationsMetrics, processTimingSnapshot, roomOperationsMetrics } from './operations-metrics.js';
 import { readFileSync } from 'node:fs';
 import { INDUSTRIAL_SPAWNS, rayBlocked, type Vec3 } from './world-geometry.js';
@@ -622,7 +622,269 @@ test('BattleRoom admission, combat authority, ammo and lifecycle', async (t) => 
     assert.equal(room.isPositionSmoked([10, 2, 10]), true);
     assert.equal(room.isPositionSmoked([50, 2, 50]), false);
 
+    // Network message validation: non-tracked cannot deploy smoke
+    pilot.mobility_mode = 'heli';
+    const initialZones = (room as any).smokeZones.length;
+    client.send('deploy_smoke', { position: [10, 2, 10] });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal((room as any).smokeZones.length, initialZones, 'heli chassis cannot deploy smoke');
+
+    // Hostile input: tracked chassis rejecting malformed coordinates
+    pilot.mobility_mode = 'tracked';
+    const rejectedBefore = (room as any).operations.rejectedMessages;
+    client.send('deploy_smoke', { position: [NaN, 2, 10] });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal((room as any).smokeZones.length, initialZones, 'malformed coordinates rejected');
+    assert.ok((room as any).operations.rejectedMessages > rejectedBefore, 'rejected message counted for malformed coordinates');
+
+    // Hostile input: tracked chassis rejecting remote coordinates far from player
+    client.send('deploy_smoke', { position: [500, 2, 500] });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal((room as any).smokeZones.length, initialZones, 'remote coordinates rejected');
+
+    // Valid network deploy: origin derived from authoritative position
+    client.send('deploy_smoke', {});
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal((room as any).smokeZones.length, initialZones + 1, 'smoke deployed at authoritative player state');
+
+    // Anti-spam: rapid second deployment rejected by server cooldown
+    client.send('deploy_smoke', {});
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal((room as any).smokeZones.length, initialZones + 1, 'spam deploy rejected by server cooldown');
+
     await client.leave();
+  });
+
+  await t.test('authoritative tertiary payload replicates through loadout and weapon switching', async () => {
+    const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-public' });
+    const client = await testing.connectTo(room, { username: 'tank-pilot', room: 'industrial-public' });
+    const pilot = room.state.players.get('tank-pilot')!;
+    pilot.mobility_mode = 'tracked';
+
+    // Send triple loadout
+    client.send('loadout', { primary: 'm4', secondary: 'pistol', tertiary: 'aim9', manual_redeploy: true });
+    await waitFor(() => pilot.primary_payload === 'm4' && pilot.secondary_payload === 'pistol' && pilot.tertiary_payload === 'aim9');
+    assert.equal(pilot.tertiary_payload, 'aim9', 'tertiary payload replicated to player state');
+
+    // Switch to tertiary weapon
+    client.send('switch', { weapon: 'aim9' });
+    await waitFor(() => pilot.weapon_id === 'aim9');
+    assert.equal(pilot.weapon_id, 'aim9', 'pilot can switch to authoritative tertiary weapon');
+
+    // Offhand firing with tertiary weapon while primary is active
+    client.send('switch', { weapon: 'm4' });
+    await waitFor(() => pilot.weapon_id === 'm4');
+    client.send('fire', { shot_id: 1, weapon: 'aim9', origin: [0, 1, 0], hit: [0, 1, 10] });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(pilot.last_shot_id, 1, 'tertiary offhand fire accepted');
+
+    await client.leave();
+  });
+
+  await t.test('server movement backlog policy discards stale input bursts and recovers queue depth across life and seat states', async () => {
+    const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-public' });
+    const client = await testing.connectTo(room, { username: 'burst-runner', room: 'industrial-public' });
+    const player = room.state.players.get('burst-runner')!;
+    const input = client.input<any>();
+    const startZ = player.z;
+
+    // Send a burst of 12 inputs where the first 11 have move_z = 1, and the 12th has move_z = 0 (stop)
+    let lastSeq = 0;
+    for (let i = 0; i < 11; i++) {
+      input.data.move_z = 1;
+      lastSeq = input.send();
+    }
+    input.data.move_z = 0;
+    lastSeq = input.send();
+
+    // Wait for the room to process the burst
+    await waitFor(() => player.ack_input_sequence >= lastSeq);
+
+    const ops = (room as any).operations;
+    assert.ok(ops.backlogRecoveryEvents >= 1, 'backlog recovery event recorded');
+    assert.ok(ops.discardedStaleInputs >= 10, 'stale inputs discarded');
+    assert.equal(player.ack_input_sequence, lastSeq, 'all burst inputs acknowledged');
+
+    // Position check: player did not move 12 frames of move_z=1 because stale inputs were trimmed to newest (move_z=0)
+    assert.ok(Math.abs(player.z - startZ) < 0.2, `player did not integrate 12 full movement frames: delta=${Math.abs(player.z - startZ)}`);
+
+    // Small jitter within threshold (e.g. 2 inputs) does not trigger backlog discard
+    const recoveryBefore = ops.backlogRecoveryEvents;
+    input.data.move_z = 0;
+    input.send();
+    lastSeq = input.send();
+    await waitFor(() => player.ack_input_sequence >= lastSeq);
+    assert.equal(ops.backlogRecoveryEvents, recoveryBefore, 'jitter within threshold does not discard');
+
+    // Backlog trimming while dead: commands acknowledged through SDK accounting without queue delay after respawn
+    player.is_dead = true;
+    const deadSeqBefore = player.ack_input_sequence;
+    const discardsBeforeDead = ops.discardedStaleInputs;
+    for (let i = 0; i < 12; i++) {
+      input.data.move_z = 1;
+      lastSeq = input.send();
+    }
+    await waitFor(() => player.ack_input_sequence >= lastSeq);
+    assert.equal(player.ack_input_sequence, lastSeq, 'dead player acknowledged all burst inputs');
+    assert.ok(ops.discardedStaleInputs > discardsBeforeDead, 'stale inputs trimmed while dead');
+    assert.equal(player.z, startZ, 'dead player does not move during input burst');
+
+    await client.leave();
+  });
+
+  await t.test('WAN jitter bursts preserve full ground-vehicle acceleration without phantom braking', async () => {
+    const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-public' });
+    const client = await testing.connectTo(room, { username: 'jitter-wheeler', room: 'industrial-public' });
+    const player = room.state.players.get('jitter-wheeler')!;
+    const floorY = (room as any).geometry.floorHeight(player.x, player.z, 10);
+    player.y = floorY + 0.407902;
+    player.vx = 0; player.vy = 0; player.vz = 0;
+    player.yaw = 0;
+
+    const input = client.input<any>();
+    input.data.move_x = 0;
+    input.data.move_y = 0;
+    input.data.move_z = 1;
+    input.data.yaw = 0;
+    input.data.mobility_index = 1; // wheels
+
+    const startZ = player.z;
+    let lastSeq = 0;
+    // Prime input flow so server recognizes an active stream
+    lastSeq = input.send();
+    await waitFor(() => player.ack_input_sequence >= lastSeq);
+
+    // Deliver 6 bursts of 4 inputs spaced by 66ms (~4 empty server ticks between bursts)
+    for (let burst = 0; burst < 6; burst++) {
+      await new Promise((resolve) => setTimeout(resolve, 66));
+      for (let i = 0; i < 4; i++) {
+        lastSeq = input.send();
+      }
+    }
+    await waitFor(() => player.ack_input_sequence >= lastSeq);
+
+    // 25 forward inputs on wheels at 60Hz (~0.42s) reach >= 3.5 m/s (-vz) and > 0.65m travel along -Z
+    assert.ok(player.z < startZ - 0.65, `expected forward travel along -Z under jitter bursts, got delta=${startZ - player.z}`);
+    assert.ok(player.vz < -3.0, `expected maintained negative-Z speed without braking stalls, got vz=${player.vz}`);
+    await client.leave();
+  });
+
+  await t.test('missile threat warnings emit immediately, throttle to 10 Hz, and isolate multiple independent missiles', async () => {
+    const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-public' });
+    const target = await testing.connectTo(room, { username: 'human-target', room: 'industrial-public' });
+    const shooter = await testing.connectTo(room, { username: 'human-shooter', room: 'industrial-public' });
+    const targetPlayer = room.state.players.get('human-target')!;
+    const shooterPlayer = room.state.players.get('human-shooter')!;
+    // Place players in the open outdoor lane at X = -22 with direct line of sight
+    targetPlayer.x = -22; targetPlayer.y = 2.2; targetPlayer.z = -20; targetPlayer.team = 'A';
+    shooterPlayer.x = -22; shooterPlayer.y = 2.2; shooterPlayer.z = 20; shooterPlayer.team = 'B';
+
+    const lockWarnings: any[] = [];
+    const lockBreaks: any[] = [];
+    target.onMessage('missile_lock', (msg) => lockWarnings.push({ msg, t: Date.now() }));
+    target.onMessage('missile_lock_break', (msg) => lockBreaks.push({ msg, t: Date.now() }));
+
+    // Remove bots from the test corridor
+    for (const [name, p] of room.state.players) {
+      if (p.is_bot) room.state.players.delete(name);
+    }
+
+    // Equip aim9 on shooter
+    shooter.send('loadout', { primary: 'aim9', secondary: 'pistol', tertiary: 'hmg', manual_redeploy: true });
+    await waitFor(() => shooterPlayer.primary_payload === 'aim9');
+    shooter.send('switch', { weapon: 'aim9' });
+    await waitFor(() => shooterPlayer.weapon_id === 'aim9');
+
+    // Maintain positions on outdoor lane
+    targetPlayer.x = -22; targetPlayer.y = 2.2; targetPlayer.z = -20;
+    shooterPlayer.x = -22; shooterPlayer.y = 2.2; shooterPlayer.z = 20;
+
+    // Fire missile A down the open outdoor lane towards target at [-22, 2.2, -20]
+    const fireTime = Date.now();
+    shooter.send('fire', { shot_id: 1, weapon: 'aim9', origin: [-22, 2.2, 20], hit: [-22, 2.2, -20], yaw: 0, pitch: 0, normal: [0, 1, 0] });
+
+    // First warning should arrive immediately on acquisition (< 100ms measured)
+    await waitFor(() => lockWarnings.length >= 1, 500);
+    const initialElapsed = Date.now() - fireTime;
+    assert.ok(initialElapsed < 250, `initial missile warning delivered immediately upon acquisition: elapsed ${initialElapsed}ms`);
+    const firstWarning = lockWarnings[0].msg;
+    const missileAId = firstWarning.id;
+    assert.ok(firstWarning.distance <= 45 && firstWarning.distance >= 35, `warning distance is accurate: got ${firstWarning.distance}`);
+
+    // Satisfy server-side 75 RPM (800ms) weapon fire cadence between shots
+    const shooterRuntime = (room as any).internal.get(shooter.sessionId);
+    if (shooterRuntime) shooterRuntime.lastShotByWeapon['aim9'] = 0;
+
+    // Fire missile B as a second independent threat
+    shooter.send('fire', { shot_id: 2, weapon: 'aim9', origin: [-22, 2.2, 20], hit: [-22, 2.2, -20], yaw: 0, pitch: 0, normal: [0, 1, 0] });
+    await waitFor(() => lockWarnings.some(w => w.msg.id !== missileAId), 500);
+    const missileBWarning = lockWarnings.find(w => w.msg.id !== missileAId)!;
+    const missileBId = missileBWarning.msg.id;
+    assert.notEqual(missileAId, missileBId, 'missile A and missile B have independent threat IDs');
+
+    // Run for ~150ms and check throttle cadence across both missiles
+    const countBefore = lockWarnings.length;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const countAfter = lockWarnings.length;
+    // With 2 missiles at 10 Hz over 150ms, we expect ~2-4 new warnings total (not 18+ from 60 Hz)
+    assert.ok(countAfter - countBefore <= 6, `warnings throttled to ~10 Hz (observed ${countAfter - countBefore} additional warnings)`);
+
+    // Target deploys smoke to break missile tracking for missile A
+    targetPlayer.mobility_mode = 'tracked';
+    room.deploySmokeZone(targetPlayer.username, [targetPlayer.x, targetPlayer.y, targetPlayer.z]);
+    await waitFor(() => lockBreaks.some(b => b.msg.id === missileAId), 500);
+    assert.ok(lockBreaks.some(b => b.msg.id === missileAId), 'missile A lock break emitted on smoke');
+
+    // Target death cleanup: when target dies, active warnings are cleared immediately
+    (room as any).killPlayer(shooterPlayer, targetPlayer);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    for (const missile of (room as any).missiles.values()) {
+      assert.notEqual(missile.warnedTarget, targetPlayer.username, 'missile warning cleared on target death');
+    }
+
+    await target.leave();
+    await shooter.leave();
+  });
+
+  await t.test('patch rate configuration is server-owned, strictly parsed, and immune to client options', async () => {
+    // 1. Strict parser validation
+    assert.equal(resolveServerPatchRateHz('30'), 30, '30 parsed as 30 Hz');
+    assert.equal(resolveServerPatchRateHz('20'), 20, '20 parsed as 20 Hz');
+    assert.equal(resolveServerPatchRateHz('30garbage'), 20, 'trailing non-digits strictly rejected and falls back to 20');
+    assert.equal(resolveServerPatchRateHz('30.5'), 20, 'floats rejected');
+    assert.equal(resolveServerPatchRateHz('-30'), 20, 'negatives rejected');
+    assert.equal(resolveServerPatchRateHz('120'), 20, 'out of bounds rate falls back to 20');
+    assert.equal(resolveServerPatchRateHz(''), 20, 'empty string falls back to 20');
+    assert.equal(resolveServerPatchRateHz(undefined), 20, 'undefined falls back to 20');
+
+    // 2. Client options cannot override server patch-rate policy
+    const originalEnv = process.env.WARBASE_PATCH_RATE_HZ;
+    try {
+      // Server configured for 20 Hz
+      delete process.env.WARBASE_PATCH_RATE_HZ;
+      const roomClientReq30 = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-public', patchRateHz: 30 } as any);
+      assert.equal(roomClientReq30.patchRate, 50, 'client patchRateHz: 30 option ignored when server is 20 Hz (patchRate=50ms)');
+      assert.equal((roomClientReq30 as any).operations.patchRateHz, 20, 'operations patchRateHz is 20');
+
+      const roomClientSnakeReq30 = await testing.createRoom<BattleRoom>('battle', { room: 'canyon-public', patch_rate_hz: 30 } as any);
+      assert.equal(roomClientSnakeReq30.patchRate, 50, 'client patch_rate_hz: 30 option ignored when server is 20 Hz (patchRate=50ms)');
+      assert.equal((roomClientSnakeReq30 as any).operations.patchRateHz, 20, 'operations patchRateHz is 20');
+
+      // Server configured for 30 Hz experiment
+      process.env.WARBASE_PATCH_RATE_HZ = '30';
+      const roomServer30 = await testing.createRoom<BattleRoom>('battle', { room: 'dam-public', patchRateHz: 20 } as any);
+      assert.equal(roomServer30.patchRate, 33, 'server WARBASE_PATCH_RATE_HZ=30 sets patchRate=33ms regardless of client option');
+      assert.equal((roomServer30 as any).operations.patchRateHz, 30, 'operations patchRateHz is 30');
+
+      // Server configured with invalid value falls back to 20 Hz
+      process.env.WARBASE_PATCH_RATE_HZ = '30garbage';
+      const roomServerInvalid = await testing.createRoom<BattleRoom>('battle', { room: 'cosmodrome-public' });
+      assert.equal(roomServerInvalid.patchRate, 50, 'invalid server env value safely falls back to 50ms (20 Hz)');
+      assert.equal((roomServerInvalid as any).operations.patchRateHz, 20, 'operations patchRateHz falls back to 20');
+    } finally {
+      if (originalEnv !== undefined) process.env.WARBASE_PATCH_RATE_HZ = originalEnv;
+      else delete process.env.WARBASE_PATCH_RATE_HZ;
+    }
   });
 });
 
@@ -668,3 +930,253 @@ test('bot attack presentation survives locomotion writes and preserves its phase
   fire=false;now+=200;step();assert.equal(bot.animation,'firing walk');assert.equal(bot.animation_time,.4);
   now+=150;step();assert.equal(bot.animation,'run','gesture ends after the shot hold window');
 });
+
+test('broadcastSpatial delivers to nearby observers and endpoint witnesses while filtering distant players', async (t) => {
+  const port = await availablePort();
+  const server = new Server({ transport: new WebSocketTransport(), greet: false });
+  server.define('battle', BattleRoom).filterBy(['room']);
+  await server.listen(port, '127.0.0.1');
+  const testing = new ColyseusTestServer(server);
+  t.after(async () => {
+    await testing.cleanup();
+    await testing.shutdown();
+  });
+
+  const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-spatial-test' });
+  const shooterClient = await testing.connectTo(room, { username: 'shooter' });
+  const nearbyClient = await testing.connectTo(room, { username: 'nearby' });
+  const distantClient = await testing.connectTo(room, { username: 'distant' });
+  const endpointClient = await testing.connectTo(room, { username: 'endpointWitness' });
+
+  const shooterPlayer = room.state.players.get('shooter')!;
+  shooterPlayer.x = 0; shooterPlayer.y = 0; shooterPlayer.z = 0;
+  const nearbyPlayer = room.state.players.get('nearby')!;
+  nearbyPlayer.x = 50; nearbyPlayer.y = 0; nearbyPlayer.z = 0;
+  const distantPlayer = room.state.players.get('distant')!;
+  distantPlayer.x = 600; distantPlayer.y = 0; distantPlayer.z = 0;
+  const endpointPlayer = room.state.players.get('endpointWitness')!;
+  endpointPlayer.x = 395; endpointPlayer.y = 0; endpointPlayer.z = 0;
+
+  const messages: Record<string, any[]> = {
+    shooter: [], nearby: [], distant: [], endpointWitness: []
+  };
+  shooterClient.onMessage('*', (type, msg) => { messages.shooter.push({ type, msg }); });
+  nearbyClient.onMessage('*', (type, msg) => { messages.nearby.push({ type, msg }); });
+  distantClient.onMessage('*', (type, msg) => { messages.distant.push({ type, msg }); });
+  endpointClient.onMessage('*', (type, msg) => { messages.endpointWitness.push({ type, msg }); });
+
+  // 1. Point event: explosion at (0, 0, 0) with radius 180m, owner 'shooter'
+  (room as any).broadcastSpatial('explosion', { id: 1, pos: [0, 0, 0] }, [0, 0, 0], 180, ['shooter']);
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(messages.shooter.filter(m => m.type === 'explosion').length, 1, 'shooter (priority recipient) receives explosion');
+  assert.equal(messages.nearby.filter(m => m.type === 'explosion').length, 1, 'nearby client (50m <= 180m) receives explosion');
+  assert.equal(messages.distant.filter(m => m.type === 'explosion').length, 0, 'distant client (500m > 180m) does not receive explosion');
+  assert.equal(messages.endpointWitness.filter(m => m.type === 'explosion').length, 0, 'endpoint witness (395m > 180m from point origin) does not receive explosion');
+
+  // 2. Directed event: fire from [0, 0, 0] hitting [400, 0, 0] with radius 100m
+  (room as any).broadcastSpatial('fire', { shooter: 'shooter', origin: [0, 0, 0], hit: [400, 0, 0], shot_id: 10 }, [0, 0, 0], 100, ['shooter']);
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(messages.shooter.filter(m => m.type === 'fire').length, 1, 'shooter receives fire');
+  assert.equal(messages.nearby.filter(m => m.type === 'fire').length, 1, 'nearby client (50m from segment) receives fire');
+  assert.equal(messages.endpointWitness.filter(m => m.type === 'fire').length, 1, 'endpoint witness (5m from hit endpoint) receives fire');
+  assert.equal(messages.distant.filter(m => m.type === 'fire').length, 0, 'distant client (100m away from ray segment) does not receive fire');
+});
+
+test('stationary connected human sending neutral inputs does not dirty pose timestamp or observer state view', async (t) => {
+  const port = await availablePort();
+  const server = new Server({ transport: new WebSocketTransport(), greet: false });
+  server.define('battle', BattleRoom).filterBy(['room']);
+  await server.listen(port, '127.0.0.1');
+  const testing = new ColyseusTestServer(server);
+  t.after(async () => {
+    await testing.cleanup();
+    await testing.shutdown();
+  });
+
+  const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-neutral-test' });
+  const alice = await testing.connectTo(room, { username: 'alice_neutral' });
+  const bob = await testing.connectTo(room, { username: 'bob_observer' });
+
+  const alicePlayer = room.state.players.get('alice_neutral')!;
+  alicePlayer.mobility_mode = 'wheels';
+  const floorY = (room as any).geometry.floorHeight(alicePlayer.x, alicePlayer.z, 10);
+  alicePlayer.y = floorY + 0.407902;
+  alicePlayer.vx = 0; alicePlayer.vy = 0; alicePlayer.vz = 0;
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const initialPoseTime = alicePlayer.pose_time_ms;
+
+  const inputChannel = alice.input<any>({ mode: 'reliable' });
+  inputChannel.data.move_x = 0;
+  inputChannel.data.move_y = 0;
+  inputChannel.data.move_z = 0;
+  inputChannel.data.yaw = alicePlayer.yaw;
+  inputChannel.data.pitch = alicePlayer.pitch;
+  inputChannel.data.mobility_index = 1; // wheels
+
+  let bobRecordedAlicePoseChanges = 0;
+  let bobLastPoseTime = bob.state.players.get('alice_neutral')?.pose_time_ms;
+  bob.onStateChange(() => {
+    const pt = bob.state.players.get('alice_neutral')?.pose_time_ms;
+    if (pt !== bobLastPoseTime) {
+      bobRecordedAlicePoseChanges++;
+      bobLastPoseTime = pt;
+    }
+  });
+
+  let lastSeq = 0;
+  for (let i = 0; i < 10; i++) {
+    lastSeq = inputChannel.send();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  await waitFor(() => alicePlayer.ack_input_sequence >= lastSeq);
+  assert.equal(alicePlayer.ack_input_sequence, lastSeq, 'input sequence is acknowledged for owner');
+  assert.equal(alicePlayer.pose_time_ms, initialPoseTime, 'pose timestamp is not dirtied by neutral inputs when stationary');
+  assert.equal(bobRecordedAlicePoseChanges, 0, 'observer client receives zero pose changes for stationary player');
+});
+
+test('repeated low-amplitude movement accumulates position and matches prediction parity without threshold suppression', async (t) => {
+  const port = await availablePort();
+  const server = new Server({ transport: new WebSocketTransport(), greet: false });
+  server.define('battle', BattleRoom).filterBy(['room']);
+  await server.listen(port, '127.0.0.1');
+  const testing = new ColyseusTestServer(server);
+  t.after(async () => {
+    await testing.cleanup();
+    await testing.shutdown();
+  });
+
+  const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-low-amplitude-test' });
+  const client = await testing.connectTo(room, { username: 'slow_crawler' });
+  const player = room.state.players.get('slow_crawler')!;
+  player.mobility_mode = 'wheels';
+
+  const floorY = (room as any).geometry.floorHeight(player.x, player.z, 10);
+  player.y = floorY + 0.407902;
+  player.vx = 0; player.vy = 0; player.vz = 0;
+  player.yaw = 0; player.pitch = 0;
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const startZ = player.z;
+
+  const inputChannel = client.input<any>({ mode: 'reliable' });
+  inputChannel.data.move_x = 0;
+  inputChannel.data.move_y = 0;
+  inputChannel.data.move_z = 0.005; // tiny movement input (0.005)
+  inputChannel.data.yaw = 0;
+  inputChannel.data.pitch = 0;
+  inputChannel.data.mobility_index = 1;
+
+  let lastSeq = 0;
+  for (let i = 0; i < 30; i++) {
+    lastSeq = inputChannel.send();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  await waitFor(() => player.ack_input_sequence >= lastSeq);
+
+  const displacement = Math.abs(player.z - startZ);
+  assert.ok(displacement > 0.01, `repeated low-amplitude movement must accumulate position (traveled ${displacement}m)`);
+  assert.ok(Math.abs(player.vz) > 0.005, `velocity must be maintained during low-amplitude movement (${player.vz})`);
+});
+
+test('slow deceleration smoothly settles and stops dirtying pose timestamp once at rest', async (t) => {
+  const port = await availablePort();
+  const server = new Server({ transport: new WebSocketTransport(), greet: false });
+  server.define('battle', BattleRoom).filterBy(['room']);
+  await server.listen(port, '127.0.0.1');
+  const testing = new ColyseusTestServer(server);
+  t.after(async () => {
+    await testing.cleanup();
+    await testing.shutdown();
+  });
+
+  const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-decel-test' });
+  const client = await testing.connectTo(room, { username: 'decelerator' });
+  const player = room.state.players.get('decelerator')!;
+  player.mobility_mode = 'wheels';
+
+  const floorY = (room as any).geometry.floorHeight(player.x, player.z, 10);
+  player.y = floorY + 0.407902;
+  player.yaw = 0; player.pitch = 0;
+
+  const inputChannel = client.input<any>({ mode: 'reliable' });
+  inputChannel.data.move_x = 0;
+  inputChannel.data.move_y = 0;
+  inputChannel.data.move_z = 0.05;
+  inputChannel.data.yaw = 0;
+  inputChannel.data.pitch = 0;
+  inputChannel.data.mobility_index = 1;
+
+  let seq = 0;
+  for (let i = 0; i < 10; i++) {
+    seq = inputChannel.send();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await waitFor(() => player.ack_input_sequence >= seq);
+  assert.ok(Math.abs(player.vz) > 0.01, 'crawler acquired forward velocity');
+
+  inputChannel.data.move_z = 0;
+  for (let i = 0; i < 20; i++) {
+    seq = inputChannel.send();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await waitFor(() => player.ack_input_sequence >= seq);
+
+  await waitFor(() => Math.abs(player.vz) < 0.0001, 1500);
+  assert.equal(player.vz, 0, 'velocity zeroed after deceleration');
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const restPoseTime = player.pose_time_ms;
+
+  for (let i = 0; i < 10; i++) {
+    seq = inputChannel.send();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await waitFor(() => player.ack_input_sequence >= seq);
+  assert.equal(player.pose_time_ms, restPoseTime, 'pose timestamp does not dirty after deceleration settles');
+});
+
+test('small orientation changes update yaw and pitch without suppression', async (t) => {
+  const port = await availablePort();
+  const server = new Server({ transport: new WebSocketTransport(), greet: false });
+  server.define('battle', BattleRoom).filterBy(['room']);
+  await server.listen(port, '127.0.0.1');
+  const testing = new ColyseusTestServer(server);
+  t.after(async () => {
+    await testing.cleanup();
+    await testing.shutdown();
+  });
+
+  const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-orientation-test' });
+  const client = await testing.connectTo(room, { username: 'aimer' });
+  const player = room.state.players.get('aimer')!;
+  player.mobility_mode = 'wheels';
+
+  const floorY = (room as any).geometry.floorHeight(player.x, player.z, 10);
+  player.y = floorY + 0.407902;
+  player.vx = 0; player.vy = 0; player.vz = 0;
+  player.yaw = 1.0; player.pitch = 0.0;
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const poseTimeBefore = player.pose_time_ms;
+
+  const inputChannel = client.input<any>({ mode: 'reliable' });
+  inputChannel.data.move_x = 0;
+  inputChannel.data.move_y = 0;
+  inputChannel.data.move_z = 0;
+  inputChannel.data.yaw = 1.0005;
+  inputChannel.data.pitch = 0.0003;
+  inputChannel.data.mobility_index = 1;
+
+  const seq = inputChannel.send();
+  await waitFor(() => player.ack_input_sequence >= seq);
+
+  assert.ok(Math.abs(player.yaw - 1.0005) < 1e-5, 'tiny yaw change is committed to authoritative state');
+  assert.ok(Math.abs(player.pitch - 0.0003) < 1e-5, 'tiny pitch change is committed to authoritative state');
+  assert.ok(player.pose_time_ms >= poseTimeBefore, 'pose timestamp is updated on orientation change');
+});
+

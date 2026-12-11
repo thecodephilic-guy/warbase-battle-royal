@@ -26,6 +26,7 @@ var dead := false
 var crash_hidden := false
 var payload_enabled := true
 var _track_shoes: Array[Node3D] = []
+var _track_update_count := 0
 var _steer_parts: Array[Node3D] = []
 var _wheel_struts: Array[Node3D] = []
 var _prev_rolling_speed := 0.0
@@ -62,6 +63,7 @@ var _built_friendly := false
 var _built_primary := ""
 var _built_secondary := ""
 var _built_chassis := ""
+var _built_tertiary := ""
 var _is_built := false
 var deferred_construction := false
 static var _heat_material: StandardMaterial3D
@@ -74,6 +76,9 @@ func get_primary_weapon() -> String:
 
 func get_secondary_weapon() -> String:
 	return _secondary_weapon
+
+func get_tertiary_weapon() -> String:
+	return _tertiary_weapon
 
 func get_active_weapon() -> String:
 	return weapon_id
@@ -97,13 +102,13 @@ func _configure_default_if_needed() -> void:
 	if is_instance_valid(parent) and parent.get_meta("deferred_visual", false):
 		deferred_construction = true
 		return
-	if not is_instance_valid(_body): configure(friendly, weapon_id, chassis_id)
+	if not is_instance_valid(_body): configure(friendly, weapon_id, chassis_id, "", _secondary_weapon, _tertiary_weapon)
 
 func configure(is_friendly: bool, selected_weapon: String = "ak47", selected_chassis: String = "quad", legacy_payload_id: String = "", secondary_weapon: String = "", tertiary_weapon: String = "") -> void:
 	var target_friendly: bool = is_friendly
 	var target_weapon: String = legacy_payload_id if PAYLOAD_IDS.has(legacy_payload_id) else (selected_weapon if PAYLOAD_IDS.has(selected_weapon) else "ak47")
 	var target_secondary: String = secondary_weapon if PAYLOAD_IDS.has(secondary_weapon) and secondary_weapon != target_weapon else ""
-	var target_tertiary: String = tertiary_weapon if PAYLOAD_IDS.has(tertiary_weapon) else (GameState.selected_tertiary if GameState != null and PAYLOAD_IDS.has(GameState.selected_tertiary) else "hmg")
+	var target_tertiary: String = tertiary_weapon if PAYLOAD_IDS.has(tertiary_weapon) else ""
 	var target_chassis: String = selected_chassis if CHASSIS.has(selected_chassis) else "quad"
 
 	prepare_body(target_friendly, target_chassis)
@@ -124,19 +129,22 @@ func prepare_body(is_friendly: bool, selected_chassis: String) -> void:
 func prepare_payloads(pri: String, sec: String = "", active: String = "", tert: String = "") -> void:
 	var target_pri := pri if PAYLOAD_IDS.has(pri) else "ak47"
 	var target_sec := sec if PAYLOAD_IDS.has(sec) and sec != target_pri else ""
-	var target_tert := tert if PAYLOAD_IDS.has(tert) else (GameState.selected_tertiary if GameState != null and PAYLOAD_IDS.has(GameState.selected_tertiary) else "hmg")
+	var target_tert := tert if PAYLOAD_IDS.has(tert) else ""
 	var target_active := active if PAYLOAD_IDS.has(active) else target_pri
 	_primary_weapon = target_pri
 	_secondary_weapon = target_sec
 	_tertiary_weapon = target_tert
 	weapon_id = target_active
 	if not is_inside_tree(): return
-	if _built_primary == target_pri and _built_secondary == target_sec and is_instance_valid(_left_mount):
+	var needs_center := (chassis_id == "tracked" and not target_tert.is_empty())
+	var center_valid := is_instance_valid(_center_mount) if needs_center else (_center_mount == null)
+	if _built_primary == target_pri and _built_secondary == target_sec and _built_tertiary == target_tert and is_instance_valid(_left_mount) and center_valid:
 		_select_active_mount()
 		return
 	_rebuild_payloads()
 	_built_primary = target_pri
 	_built_secondary = target_sec
+	_built_tertiary = target_tert
 	_select_active_mount()
 
 func finalize_visual() -> void:
@@ -154,6 +162,9 @@ func set_chassis(selected_chassis: String) -> void:
 		_rebuild_body()
 		_rebuild_payloads()
 		_built_chassis = chassis_id
+		_built_primary = _primary_weapon
+		_built_secondary = _secondary_weapon
+		_built_tertiary = _tertiary_weapon
 		_is_built = true
 
 func _rebuild_body() -> void:
@@ -570,6 +581,9 @@ func _rebuild_payloads() -> void:
 	_left_mount = _build_mount(_primary_weapon, -1.0)
 	_right_mount = _build_mount(_secondary_weapon, 1.0) if not _secondary_weapon.is_empty() else null
 	_center_mount = _build_center_mount(_tertiary_weapon) if (chassis_id == "tracked" and not _tertiary_weapon.is_empty()) else null
+	_built_primary = _primary_weapon
+	_built_secondary = _secondary_weapon
+	_built_tertiary = _tertiary_weapon
 	_select_active_mount()
 	if GameState.thermal_view: set_thermal_signature(true)
 
@@ -624,9 +638,8 @@ func _select_active_mount() -> void:
 func set_loadout(primary: String, secondary: String, active: String, tertiary: String = "") -> void:
 	primary = primary if PAYLOAD_IDS.has(primary) else "ak47"
 	secondary = secondary if PAYLOAD_IDS.has(secondary) and secondary != primary else ""
-	if tertiary.is_empty() and GameState != null:
-		tertiary = GameState.selected_tertiary if PAYLOAD_IDS.has(GameState.selected_tertiary) else "hmg"
-	var changed := primary != _primary_weapon or secondary != _secondary_weapon or tertiary != _tertiary_weapon
+	tertiary = tertiary if PAYLOAD_IDS.has(tertiary) else ""
+	var changed := primary != _built_primary or secondary != _built_secondary or tertiary != _built_tertiary or primary != _primary_weapon or secondary != _secondary_weapon or tertiary != _tertiary_weapon
 	var next_weapon := active if active == primary or (not secondary.is_empty() and active == secondary) or (chassis_id == "tracked" and not tertiary.is_empty() and active == tertiary) else primary
 	var active_changed := weapon_id != next_weapon
 	_primary_weapon = primary
@@ -634,8 +647,13 @@ func set_loadout(primary: String, secondary: String, active: String, tertiary: S
 	_tertiary_weapon = tertiary
 	weapon_id = next_weapon
 	if not is_inside_tree() or not is_instance_valid(_bank_root): return
-	if changed or not is_instance_valid(_left_mount):
+	var needs_center := (chassis_id == "tracked" and not tertiary.is_empty())
+	var center_valid := is_instance_valid(_center_mount) if needs_center else (_center_mount == null)
+	if changed or not is_instance_valid(_left_mount) or not center_valid:
 		_rebuild_payloads()
+		_built_primary = primary
+		_built_secondary = secondary
+		_built_tertiary = tertiary
 	elif active_changed:
 		_select_active_mount()
 
@@ -820,9 +838,12 @@ func apply_motion(velocity: Vector3, yaw: float, pitch: float, is_dead: bool=fal
 		for shoe in _track_shoes:
 			if not is_instance_valid(shoe): continue
 			var side := float(shoe.get_meta("side"))
-			var phase := fposmod(float(shoe.get_meta("phase")) + (rolling_speed / BODY_SCALE - side * turn_rate * 0.19) * frame_dt, perimeter)
-			shoe.set_meta("phase", phase)
-			_update_track_instances(shoe as MultiMeshInstance3D, phase)
+			var phase_delta := (rolling_speed / BODY_SCALE - side * turn_rate * 0.19) * frame_dt
+			if phase_delta != 0.0:
+				var old_phase := float(shoe.get_meta("phase", 0.0))
+				var phase := fposmod(old_phase + phase_delta, perimeter)
+				shoe.set_meta("phase", phase)
+				_update_track_instances(shoe as MultiMeshInstance3D, phase)
 	var movement_profile := "heli" if chassis_id == "quad" else chassis_id
 	for wheel in _rolling_parts:
 		if is_instance_valid(wheel) and String(wheel.get_meta("mobility_profile","")) == movement_profile:
@@ -839,6 +860,7 @@ static func move_toward_angle(current: float, target: float, max_delta: float) -
 	return current+difference if absf(difference)<=max_delta else current+signf(difference)*max_delta
 
 func _update_track_instances(track: MultiMeshInstance3D, phase: float) -> void:
+	_track_update_count += 1
 	var perimeter := 0.62 + TAU * 0.057
 	var side := float(track.get_meta("side"))
 	for index in track.multimesh.instance_count:

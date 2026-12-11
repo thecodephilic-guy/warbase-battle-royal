@@ -135,12 +135,36 @@ var online_ready := false
 var thermal_view := false
 var throwables_remaining := 2
 var graphics_quality: String = "high"
+signal graphics_quality_changed(new_quality: String)
 var target_fps: int = 60
+var _window_active := true
+var _low_power_idle := false
+
+func apply_frame_limit() -> void:
+	if OS.has_feature("web"): return
+	Engine.max_fps = target_fps if _window_active else mini(target_fps, 30)
+	OS.low_processor_usage_mode = _low_power_idle or not _window_active
+	OS.low_processor_usage_mode_sleep_usec = 50000 if not _window_active else (33333 if _low_power_idle else 16666)
+
+func set_low_power_idle(idle: bool) -> void:
+	if _low_power_idle == idle:
+		return
+	_low_power_idle = idle
+	apply_frame_limit()
+
+func _set_window_active(active: bool) -> void:
+	_window_active = active
+	apply_frame_limit()
 
 func set_target_fps(fps: int) -> void:
 	target_fps = clampi(fps, 30, 240)
-	if not OS.has_feature("web"):
-		Engine.max_fps = target_fps
+	apply_frame_limit()
+	save_settings()
+
+func set_graphics_quality(quality: String) -> void:
+	if not ["low", "medium", "high", "ultra"].has(quality): quality = "high"
+	graphics_quality = quality
+	graphics_quality_changed.emit(graphics_quality)
 	save_settings()
 
 # Match state (mirrors server GameState for HUD)
@@ -183,9 +207,12 @@ func _ready() -> void:
 		selected_tertiary = String(preferences.get_value("loadout", "tertiary", "hmg"))
 		selected_throwable = String(preferences.get_value("loadout", "throwable", "frag"))
 		graphics_quality = String(preferences.get_value("graphics", "quality", "high"))
-		target_fps = int(preferences.get_value("graphics", "target_fps", 60))
-	if not OS.has_feature("web"):
-		Engine.max_fps = target_fps
+		target_fps = clampi(int(preferences.get_value("graphics", "target_fps", 60)), 30, 240)
+	if not OS.has_feature("web") and DisplayServer.get_name() != "headless":
+		get_window().focus_entered.connect(_set_window_active.bind(true))
+		get_window().focus_exited.connect(_set_window_active.bind(false))
+		_window_active = get_window().has_focus()
+	apply_frame_limit()
 	validate_loadout()
 	if not ["wheels", "tracked", "heli", "wing"].has(selected_drone_chassis): selected_drone_chassis = "heli"
 	selected_drone_payload = selected_primary

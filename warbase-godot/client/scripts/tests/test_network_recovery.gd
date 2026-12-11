@@ -69,6 +69,40 @@ func run() -> void:
 	for index in main.weapons.MAX_DECALS: main.weapons._decals.append(weak)
 	main.weapons._spawn_impact(Vector3(-20,1,-10),Vector3.UP)
 	check(main.weapons._decals.size()==1 and main.weapons._decals[0].get_ref()!=null,"expired impact decals cannot break later metallic hit effects")
+	var world_geom = load("res://scripts/net/ColyseusWorldGeometry.gd")
+	world_geom.set_map_override("industrial")
+	var spawn_pos: Vector3 = world_geom.get_authored_spawns()[0] + Vector3.UP * 0.9
+	var net_probe = load("res://scripts/net/ColyseusNetwork.gd").new()
+	net_probe._reconciled_instance = {"is_dead": false, "health": 45.0}
+	var damaged_state := {"x": spawn_pos.x, "y": spawn_pos.y, "z": spawn_pos.z, "vx": 0.0, "vy": 0.0, "vz": 0.0}
+	var forward_cmd := {"move_x": 0.0, "move_y": 0.0, "move_z": 1.0, "yaw": 0.0, "sprint": 0.0, "crouch": 0.0, "jump": 0.0, "mobility_mode": "wheels"}
+	for _step in 15:
+		net_probe._predict_server_step({"dt": 1.0 / 60.0}, damaged_state, forward_cmd)
+	var moved_dist := Vector2(float(damaged_state["x"]) - spawn_pos.x, float(damaged_state["z"]) - spawn_pos.z).length()
+	check(moved_dist > 0.05, "non-lethal damage preserves predicted ground-drone movement (moved=%.3fm)" % moved_dist)
+	net_probe._reconciled_instance = {"is_dead": false, "health": 0.0}
+	var zero_hp_state := {"x": spawn_pos.x, "y": spawn_pos.y, "z": spawn_pos.z, "vx": 0.0, "vy": 0.0, "vz": 0.0}
+	net_probe._predict_server_step({"dt": 1.0 / 60.0}, zero_hp_state, forward_cmd)
+	check(is_zero_approx(float(zero_hp_state["z"]) - spawn_pos.z), "zero health halts predicted client movement")
+	var confirmed_hits := []
+	var fake_room := Node.new()
+	net_probe.room = fake_room
+	net_probe._want_connection = true
+	net_probe.connected = true
+	net_probe.hit_confirmed.connect(func(kind: String, amount: int) -> void: confirmed_hits.append([kind, amount]))
+	net_probe._on_message("hit_confirmed", {"type": "headshot", "damage": 42}, fake_room, net_probe._connection_generation)
+	check(confirmed_hits.size() == 1 and confirmed_hits[0] == ["headshot", 42], "hit confirmation events propagate to HUD and audio")
+	net_probe.room = null
+	fake_room.free()
+	net_probe.free()
+	var target_remote: Node = remote_script.create("hit_target_a", {"team": "B", "weapon": "ak47", "x": -19.0, "y": 1.0, "z": -10.0, "health": 45.0, "is_dead": false})
+	main.world.add_child(target_remote)
+	await process_frame
+	var hitbox_area: Area3D = target_remote.get("_torso_area")
+	check(hitbox_area != null and hitbox_area.monitorable and hitbox_area.collision_layer == 4, "damaged living opponent retains monitorable server-authoritative hitbox")
+	target_remote.push_state({"team": "B", "weapon": "ak47", "x": -19.0, "y": 1.0, "z": -10.0, "health": 0.0, "is_dead": true})
+	check(not hitbox_area.monitorable and hitbox_area.collision_layer == 0, "dead opponent disables server-authoritative hitbox")
+	target_remote.free()
 	main._on_conn(false)
 	check(not state.online_ready and main.hud._connection_status.visible,"connection interruption has a persistent synchronization banner")
 	main._return_after_connection_error("Test room expired")

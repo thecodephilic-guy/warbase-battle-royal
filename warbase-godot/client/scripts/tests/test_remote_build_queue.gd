@@ -208,6 +208,39 @@ func _run() -> void:
 	_check(int(final_diags.completed_jobs) >= 16, "all 16 jobs completed")
 	_check(int(final_diags.completed_stages) >= 48, "all stages completed across mixed chassis")
 
+	# Test 7: Remote third mount uses remote player's authoritative loadout, not local preference
+	multiplayer.clear()
+	var original_pref: String = GameState.selected_tertiary if GameState != null else "hmg"
+	if GameState != null:
+		GameState.selected_tertiary = "laser"
+	var triple_remote_player := {
+		"remote_tank": {
+			"team": "B",
+			"primary_payload": "m4",
+			"secondary_payload": "pistol",
+			"tertiary_payload": "aim9",
+			"weapon": "aim9",
+			"mobility_mode": "tracked",
+			"x": 3.0, "y": 0.0, "z": 3.0
+		}
+	}
+	multiplayer._on_state({"players": triple_remote_player, "removed_players": []})
+	_check(multiplayer.remotes.has("remote_tank"), "remote_tank created")
+	var tank_remote: WarRemote = multiplayer.remotes.get("remote_tank")
+	_check(tank_remote.tertiary_payload == "aim9", "remote actor stores authoritative tertiary_payload")
+	for frame in range(10):
+		multiplayer._process(1.0 / 60.0)
+		await get_tree().process_frame
+		if not tank_remote._is_fallback_visual:
+			break
+	_check(not tank_remote._is_fallback_visual, "remote_tank upgraded from fallback")
+	_check(tank_remote.drone.get_tertiary_weapon() == "aim9", "remote drone tertiary is authoritative aim9")
+	_check(tank_remote.drone.get_tertiary_weapon() != GameState.selected_tertiary,
+		"remote center mount avoids local viewer preference fallback")
+	_check(is_instance_valid(tank_remote.drone._center_mount), "remote center mount built for tracked tank")
+	if GameState != null:
+		GameState.selected_tertiary = original_pref
+
 	multiplayer.queue_free()
 	world.queue_free()
 

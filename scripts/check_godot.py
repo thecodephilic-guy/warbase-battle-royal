@@ -41,6 +41,10 @@ commands = [
     (["res://scenes/tests/DroneVisualResourcesTest.tscn"], "DRONE_VISUAL_RESOURCES_TEST_OK"),
     (["res://scenes/tests/RemoteBuildQueueTest.tscn"], "REMOTE_BUILD_QUEUE_TEST_OK"),
     (["res://scenes/tests/VisualLODTest.tscn"], "VISUAL_LOD_TEST_OK"),
+    (["res://scenes/tests/RemoteVisualOptimizationTest.tscn"], "REMOTE_VISUAL_OPTIMIZATION_TEST failures=0"),
+    (["res://scenes/tests/HUDMissileThreatTest.tscn"], "HUD_MISSILE_THREAT_TEST failures=0"),
+    (["res://scenes/tests/NativePowerTest.tscn"], "NATIVE_POWER_TEST failures=0"),
+    (["res://scenes/tests/WebRenderBudgetTest.tscn"], "WEB_RENDER_BUDGET_TEST failures=0"),
 ]
 for arguments, marker in commands:
     with tempfile.TemporaryDirectory(prefix="warbase-test-") as directory:

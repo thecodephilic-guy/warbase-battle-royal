@@ -8,7 +8,7 @@ import tempfile
 from client_provenance import client_fingerprint
 from optional_map_assets import RESTORED_MAPS
 
-MAPS = ('football','industrial','village','dust2','canyon','military_base', 'cosmodrome', 'dam', 'skyline')
+MAPS = ('football','industrial','canyon','military_base', 'cosmodrome', 'dam', 'skyline')
 
 def ensure_map_integrity(root: pathlib.Path, godot: pathlib.Path) -> dict:
     client = root / 'warbase-godot/client'
@@ -75,7 +75,7 @@ def verify_map_pack(paths: set[str], *, include_football: bool) -> None:
     required = {'assets/drones/vanguard.glb.import','assets/drones/raider.glb.import'}
     required.update({f'assets/data/maps/{name}.json.gz' for name in MAPS})
     required.update(f'assets/ui/maps/{name}.png.import' for name in MAPS)
-    assets = ['low_poly_industrial_zone.glb','village_lowres.glb',
+    assets = ['low_poly_industrial_zone.glb',
               'fps_shooter_game_arena_map_v3.glb']
     if include_football:
         required.update(f'assets/maps/restored/{name}.scn' for name in RESTORED_MAPS)

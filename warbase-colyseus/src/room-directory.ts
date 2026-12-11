@@ -3,8 +3,7 @@ import { PLAYABLE_MAPS } from './world-geometry.js';
 
 export const OFFICIAL_MAP_NAMES: Record<string, string> = {
   industrial: 'Industrial Zone', football: 'Football Stadium',
-  village: 'Village Outpost',
-  dust2: 'Dust II', canyon: 'Devil’s Canyon', military_base: 'Military Base',
+  canyon: 'Devil’s Canyon', military_base: 'Military Base',
   cosmodrome: 'Titan Cosmodrome', dam: 'Black Rock Dam', skyline: 'Neo Skyline',
 };
 

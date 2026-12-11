@@ -15,13 +15,12 @@ Players command versatile combat chassis—ranging from agile aerial drones to h
   - **Directional Armor System**: Realistic angle-of-incidence damage calculation featuring front armor deflection (0.75x multiplier), catastrophic rear engine criticals (1.5x multiplier), and plunging top-attack bypass (>35°).
   - **Active Countermeasures**: Deployable thermal smoke screens (`[C]` / `[X]`) providing visual concealment and projectile disruption.
   - **Dynamic Hull States**: Critical hull warnings (<25% HP), billowing smoke effects, and violent ammo rack cook-offs upon vehicle destruction.
-  - **Combat Audio & Acoustics**: Procedural engine dynamics, weapon report, explosive impacts, and supersonic bullet flyby snaps.
-- **9 Battle-Tested Maps**: Complete with server-verified collision geometry and spawn integrity:
-  - `arena`, `canyon`, `desert_oasis`, `dust2`, `football`, `ghost_city`, `industrial`, `military_base`, and `nuketown`.
+  - **Combat Audio & Acoustics**: Multi-channel spatial engine audio, weapon reports, explosive impacts, and supersonic bullet flyby snaps.
+- **8 Battle-Tested Maps**: Complete with server-verified collision geometry and spawn integrity:
+  - `football`, `industrial`, `village`, `canyon`, `military_base`, `cosmodrome`, `dam`, and `skyline`.
 - **Game Modes**:
   - **Conquest**: Tactical 4-point (A–D) objective control with real-time ticket bleed and full-map tactical overview (`[M]`).
   - **Team Deathmatch (TDM)** & **Free-For-All (FFA)**: Fast-paced elimination matches with automatic bot backfill.
-  - **Offline Practice**: Local sandbox for instant weapon testing and flight tuning without network requirements.
 - **Zero-Downtime Infrastructure**: Reverse-proxied via Nginx gateway on Umbrel (`https://war.vaidik.blog/`), featuring cryptographic ticket admission, client rate-limiting, and web-ready compressed assets (Brotli/Gzip).
 
 ---
@@ -71,7 +70,6 @@ make run-godot
 ```
 In the main menu:
 - Click **Join Server** (defaults to production or configured local server via **Settings → Server Host** `localhost:8081`).
-- Or select **Offline** for instant local simulation.
 
 ---
 

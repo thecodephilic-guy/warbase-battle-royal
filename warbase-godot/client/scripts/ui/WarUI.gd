@@ -146,6 +146,7 @@ static func neumorphic_panel(background: Color = PANEL, radius: int = 16, recess
 	return style
 
 static func neumorphic_button(button: Button, is_primary: bool = false, radius: int = 14) -> void:
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.add_theme_font_override("font", DISPLAY_FONT)
 	button.add_theme_font_size_override("font_size", 20 if not is_primary else 22)
 	for st in ["normal", "hover", "pressed", "disabled", "focus"]:
@@ -155,37 +156,94 @@ static func neumorphic_button(button: Button, is_primary: bool = false, radius: 
 	button.add_theme_color_override("font_pressed_color", CYAN if not is_primary else ACCENT)
 	button.add_theme_color_override("font_disabled_color", MUTED.darkened(0.4))
 
-static func neumorphic_tab(button: Button, is_active: bool, radius: int = 16) -> void:
+static func neumorphic_tab(button: Button, is_active: bool, _radius: int = 4) -> void:
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.add_theme_font_override("font", DISPLAY_FONT)
 	button.add_theme_font_size_override("font_size", 18)
+	var base := StyleBoxFlat.new()
+	base.set_border_width_all(0)
+	base.set_corner_radius_all(4)
+	base.set_content_margin_all(10)
+	base.content_margin_left = 14
 	if is_active:
-		var active_style := neumorphic_style("pressed", radius)
-		active_style.border_color = CYAN
-		active_style.border_width_left = 3
-		button.add_theme_stylebox_override("normal", active_style)
-		button.add_theme_stylebox_override("hover", active_style)
-		button.add_theme_color_override("font_color", CYAN)
+		base.bg_color = Color(0.41, 0.86, 0.9, 0.09)
+		base.border_width_left = 3
+		base.border_color = CYAN
+		button.add_theme_stylebox_override("normal", base)
+		button.add_theme_stylebox_override("hover", base)
+		button.add_theme_color_override("font_color", TEXT)
+		button.add_theme_color_override("font_hover_color", Color.WHITE)
 	else:
-		button.add_theme_stylebox_override("normal", neumorphic_style("normal", radius))
-		button.add_theme_stylebox_override("hover", neumorphic_style("hover", radius))
+		base.bg_color = Color(0, 0, 0, 0)
+		var hover := base.duplicate() as StyleBoxFlat
+		hover.bg_color = Color(1.0, 1.0, 1.0, 0.04)
+		button.add_theme_stylebox_override("normal", base)
+		button.add_theme_stylebox_override("hover", hover)
 		button.add_theme_color_override("font_color", MUTED)
-	button.add_theme_stylebox_override("pressed", neumorphic_style("pressed", radius))
+		button.add_theme_color_override("font_hover_color", TEXT)
+	button.add_theme_stylebox_override("pressed", base)
+	button.add_theme_stylebox_override("focus", base)
 
-static func neumorphic_chassis_button(button: Button, is_selected: bool, radius: int = 12) -> void:
+static func neumorphic_chassis_button(button: Button, is_selected: bool, _radius: int = 4) -> void:
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.add_theme_font_override("font", DISPLAY_FONT)
-	button.add_theme_font_size_override("font_size", 16)
+	button.add_theme_font_size_override("font_size", 14)
+	var style := StyleBoxFlat.new()
+	style.set_border_width_all(0)
+	style.border_width_bottom = 2
+	style.set_corner_radius_all(3)
+	style.set_content_margin_all(6)
 	if is_selected:
-		var sel_style := neumorphic_style("pressed", radius)
-		sel_style.border_color = ACCENT
-		sel_style.set_border_width_all(2)
-		button.add_theme_stylebox_override("normal", sel_style)
-		button.add_theme_stylebox_override("hover", sel_style)
+		style.bg_color = Color(0.78, 1.0, 0.35, 0.10)
+		style.border_color = ACCENT
+		button.add_theme_stylebox_override("normal", style)
+		button.add_theme_stylebox_override("hover", style)
 		button.add_theme_color_override("font_color", ACCENT)
+		button.add_theme_color_override("font_hover_color", ACCENT.lightened(0.15))
 	else:
-		button.add_theme_stylebox_override("normal", neumorphic_style("normal", radius))
-		button.add_theme_stylebox_override("hover", neumorphic_style("hover", radius))
+		style.bg_color = Color(1.0, 1.0, 1.0, 0.03)
+		style.border_color = Color(1.0, 1.0, 1.0, 0.08)
+		var hover := style.duplicate() as StyleBoxFlat
+		hover.bg_color = Color(1.0, 1.0, 1.0, 0.07)
+		hover.border_color = Color(0.41, 0.86, 0.9, 0.4)
+		button.add_theme_stylebox_override("normal", style)
+		button.add_theme_stylebox_override("hover", hover)
 		button.add_theme_color_override("font_color", MUTED)
-	button.add_theme_stylebox_override("pressed", neumorphic_style("pressed", radius))
+		button.add_theme_color_override("font_hover_color", TEXT)
+	button.add_theme_stylebox_override("pressed", style)
+	button.add_theme_stylebox_override("focus", style)
+
+static func style_option_button(option: OptionButton) -> void:
+	option.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	option.custom_minimum_size.y = 36
+	option.add_theme_font_override("font", DISPLAY_FONT)
+	option.add_theme_font_size_override("font_size", 15)
+	var opt_normal := StyleBoxFlat.new()
+	opt_normal.bg_color = Color(1.0, 1.0, 1.0, 0.035)
+	opt_normal.set_border_width_all(0)
+	opt_normal.border_width_bottom = 1
+	opt_normal.border_color = Color(1.0, 1.0, 1.0, 0.14)
+	opt_normal.set_corner_radius_all(4)
+	opt_normal.set_content_margin_all(8)
+	var opt_hover := opt_normal.duplicate() as StyleBoxFlat
+	opt_hover.bg_color = Color(1.0, 1.0, 1.0, 0.07)
+	opt_hover.border_color = CYAN
+	option.add_theme_stylebox_override("normal", opt_normal)
+	option.add_theme_stylebox_override("hover", opt_hover)
+	option.add_theme_stylebox_override("pressed", opt_hover)
+	option.add_theme_stylebox_override("focus", opt_hover)
+	option.add_theme_color_override("font_color", TEXT)
+	option.add_theme_color_override("font_hover_color", Color.WHITE)
+	var popup := option.get_popup()
+	if popup:
+		var pop_panel := panel(Color("0e141c"), LINE.lightened(0.2), 6, 10)
+		var pop_hover := panel(Color("192b36"), CYAN, 6, 6)
+		popup.add_theme_stylebox_override("panel", pop_panel)
+		popup.add_theme_stylebox_override("hover", pop_hover)
+		popup.add_theme_font_override("font", DISPLAY_FONT)
+		popup.add_theme_font_size_override("font_size", 15)
+		popup.add_theme_color_override("font_color", TEXT)
+		popup.add_theme_color_override("font_hover_color", Color.WHITE)
 
 static func theme() -> Theme:
 	if _theme:
@@ -207,13 +265,18 @@ static func theme() -> Theme:
 	_theme.set_color("font_pressed_color", "Button", CYAN)
 	_theme.set_color("font_color", "Button", TEXT)
 	
-	# Inset neumorphic well for LineEdit
-	var line_normal := neumorphic_panel(INSET, 12, true)
-	line_normal.set_content_margin_all(10)
-	var line_focus := neumorphic_panel(INSET, 12, true)
+	# Clean underline LineEdit
+	var line_normal := StyleBoxFlat.new()
+	line_normal.bg_color = Color(1.0, 1.0, 1.0, 0.035)
+	line_normal.set_border_width_all(0)
+	line_normal.border_width_bottom = 1
+	line_normal.border_color = Color(1.0, 1.0, 1.0, 0.14)
+	line_normal.set_corner_radius_all(4)
+	line_normal.set_content_margin_all(8)
+	var line_focus := line_normal.duplicate() as StyleBoxFlat
+	line_focus.bg_color = Color(1.0, 1.0, 1.0, 0.06)
 	line_focus.border_color = CYAN
-	line_focus.set_border_width_all(2)
-	line_focus.set_content_margin_all(10)
+	line_focus.border_width_bottom = 2
 	_theme.set_stylebox("normal", "LineEdit", line_normal)
 	_theme.set_stylebox("focus", "LineEdit", line_focus)
 	
@@ -225,6 +288,22 @@ static func theme() -> Theme:
 	_theme.set_stylebox("grabber_area_highlight", "HSlider", panel(ACCENT.lightened(0.15), ACCENT, 0, 4))
 	_theme.set_stylebox("background", "ProgressBar", panel(Color("151e27"), Color("151e27"), 0, 4))
 	_theme.set_stylebox("fill", "ProgressBar", panel(ACCENT, ACCENT, 0, 4))
+
+	# Unified ScrollBar, HSeparator & Tooltip styling
+	var scroll_bg := panel(Color(0.05, 0.07, 0.10, 0.55), Color(0, 0, 0, 0), 0, 4)
+	var scroll_grabber := panel(Color("273645"), Color("35495c"), 0, 4)
+	var scroll_grabber_hi := panel(CYAN.darkened(0.25), CYAN, 0, 4)
+	_theme.set_stylebox("scroll", "VScrollBar", scroll_bg)
+	_theme.set_stylebox("grabber", "VScrollBar", scroll_grabber)
+	_theme.set_stylebox("grabber_highlight", "VScrollBar", scroll_grabber_hi)
+	_theme.set_stylebox("grabber_pressed", "VScrollBar", scroll_grabber_hi)
+	_theme.set_stylebox("separator", "HSeparator", panel(LINE, LINE, 0, 1))
+	_theme.set_constant("separation", "HSeparator", 12)
+	var tip_panel := panel(Color("0e141c"), LINE.lightened(0.15), 8, 8)
+	_theme.set_stylebox("panel", "TooltipPanel", tip_panel)
+	_theme.set_color("font_color", "TooltipLabel", TEXT)
+	_theme.set_font("font", "TooltipLabel", DISPLAY_FONT)
+	_theme.set_font_size("font_size", "TooltipLabel", 13)
 	return _theme
 
 static func primary(button: Button) -> void:

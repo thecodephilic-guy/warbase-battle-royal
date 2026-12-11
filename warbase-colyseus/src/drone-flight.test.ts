@@ -126,8 +126,8 @@ test('invalid flight coordinates fail closed', () => {
   assert.deepEqual(rejected.velocity, [0, 0, 0]);
 });
 
-test('drone sphere collides with authored parked car chassis in Industrial and Village', () => {
-  for (const map of ['industrial', 'village'] as const) {
+test('drone sphere collides with authored parked car chassis in Industrial and Cosmodrome', () => {
+  for (const map of ['industrial', 'cosmodrome'] as const) {
     const geometry = loadWorldGeometry(map)!;
     assert.ok(geometry.vehicleSpawns.length > 0, `${map} has authored parked cars`);
     const [carX, carY, carZ, yaw] = geometry.vehicleSpawns[0];

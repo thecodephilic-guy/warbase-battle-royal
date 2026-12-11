@@ -40,6 +40,7 @@ class PlayerState extends Colyseus.Schema:
 		Colyseus.Schema.Field.new("mobility_mode", Colyseus.Schema.STRING),
 		Colyseus.Schema.Field.new("primary_payload", Colyseus.Schema.STRING),
 		Colyseus.Schema.Field.new("secondary_payload", Colyseus.Schema.STRING),
+		Colyseus.Schema.Field.new("tertiary_payload", Colyseus.Schema.STRING),
 		Colyseus.Schema.Field.new("reserve_ammo", Colyseus.Schema.NUMBER),
 		Colyseus.Schema.Field.new("last_shot_id", Colyseus.Schema.NUMBER),
 	]

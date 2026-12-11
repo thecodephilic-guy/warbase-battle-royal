@@ -13,12 +13,16 @@ export type RoomOperationsMetrics = {
   totalTickDurationMs: number;
   consumedInputs: number;
   emptyInputSteps: number;
+  discardedStaleInputs: number;
+  backlogRecoveryEvents: number;
+  maxPendingInputs: number;
   joined: number;
   left: number;
   rejectedAdmissions: number;
   rejectedPayloads: number;
   rejectedMessages: number;
   rateLimitedMessages: number;
+  patchRateHz?: number;
   phases?: Record<string, PhaseMetrics>;
 };
 
@@ -51,7 +55,9 @@ export function recordPhaseTiming(metrics: RoomOperationsMetrics, phase: PerfPha
 export function newRoomOperationsMetrics(): RoomOperationsMetrics {
   const m: RoomOperationsMetrics = {
     tickCount: 0, tickOverruns: 0, lateTicks: 0, lastTickDurationMs: 0, maxTickDurationMs: 0, totalTickDurationMs: 0,
-    consumedInputs: 0, emptyInputSteps: 0, joined: 0, left: 0, rejectedAdmissions: 0, rejectedPayloads: 0, rejectedMessages: 0, rateLimitedMessages: 0
+    consumedInputs: 0, emptyInputSteps: 0, discardedStaleInputs: 0, backlogRecoveryEvents: 0, maxPendingInputs: 0,
+    joined: 0, left: 0, rejectedAdmissions: 0, rejectedPayloads: 0, rejectedMessages: 0, rateLimitedMessages: 0,
+    patchRateHz: 20
   };
   if (PERF_TRACE_ENABLED) {
     m.phases = {};
@@ -77,6 +83,7 @@ let processTickCount = 0;
 export const processOperationsMetrics = {
   joined: 0, left: 0, rejectedAdmissions: 0, rejectedPayloads: 0,
   rejectedMessages: 0, rateLimitedMessages: 0,
+  discardedStaleInputs: 0, backlogRecoveryEvents: 0,
 };
 
 export function incrementProcessOperation(field: keyof typeof processOperationsMetrics): void {

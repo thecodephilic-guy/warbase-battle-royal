@@ -227,6 +227,8 @@ func _build_vehicle_mesh_and_wheels() -> void:
 			var visual_wheel := src_wheel.duplicate() as Node3D
 			visual_wheel.visible = true
 			visual_wheel.transform = Transform3D((global_transform.basis.inverse() * src_wheel.global_transform.basis).orthonormalized(), Vector3.ZERO)
+			for w_mesh in visual_wheel.find_children("*", "MeshInstance3D", true, false):
+				(w_mesh as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			visual_mount.add_child(visual_wheel)
 			
 		add_child(vw)
@@ -277,6 +279,7 @@ func _setup_lighting() -> void:
 		sl.light_energy = 3.2
 		sl.light_color = Color(1.0, 0.96, 0.88)
 		sl.shadow_enabled = false
+		sl.visible = is_driven
 		add_child(sl)
 		_headlights.append(sl)
 		
@@ -287,6 +290,7 @@ func _setup_lighting() -> void:
 		bl.omni_range = 5.0
 		bl.light_energy = 0.5
 		bl.light_color = Color(1.0, 0.1, 0.1)
+		bl.visible = is_driven
 		add_child(bl)
 		_brakelights.append(bl)
 		
@@ -432,6 +436,7 @@ func _setup_interaction_area() -> void:
 	interact_area.collision_layer = 0
 	interact_area.collision_mask = 2 # Player layer
 	interact_area.monitoring = true
+	interact_area.monitorable = false
 	add_child(interact_area)
 
 func is_player_nearby(p: Node3D) -> bool:
@@ -471,13 +476,21 @@ func enter_vehicle(player_node: Node3D) -> void:
 	# Start engine audio
 	if is_instance_valid(_engine_audio):
 		_engine_audio.play()
+	_set_vehicle_lights_active(true)
 		
 	player_entered.emit(self)
+
+func _set_vehicle_lights_active(active: bool) -> void:
+	for sl in _headlights:
+		if is_instance_valid(sl): sl.visible = active
+	for bl in _brakelights:
+		if is_instance_valid(bl): bl.visible = active
 
 func exit_vehicle() -> void:
 	if not is_driven:
 		return
 	is_driven = false
+	_set_vehicle_lights_active(false)
 	freeze = false
 	_parked_settle_timer = 1.2
 	
@@ -529,6 +542,8 @@ func _process(delta: float) -> void:
 		chase_camera_pivot.rotation = Vector3(_cam_pitch, _cam_yaw, 0.0)
 
 func _update_wheel_visuals(delta: float) -> void:
+	if not is_driven and current_speed_kmh < 0.05:
+		return
 	if network_controlled:
 		var travel := current_speed_kmh / 3.6 * delta * (-1.0 if is_reversing else 1.0)
 		_network_wheel_roll = wrapf(_network_wheel_roll - travel / 0.67, -PI, PI)

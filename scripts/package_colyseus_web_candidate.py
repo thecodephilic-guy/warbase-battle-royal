@@ -21,8 +21,8 @@ from client_provenance import WEB_EXPORT_ASSETS, read_provenance, verify_artifac
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "warbase-godot/client"
 PLAYABLE_MAPS = (
-    "football", "industrial", "village",
-    "dust2", "canyon", "military_base",
+    "football", "industrial",
+    "canyon", "military_base",
     "cosmodrome", "dam", "skyline",
 )
 ASSETS = WEB_EXPORT_ASSETS

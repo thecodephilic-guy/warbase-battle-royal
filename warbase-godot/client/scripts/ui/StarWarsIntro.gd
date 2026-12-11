@@ -65,6 +65,7 @@ func _emit_and_free() -> void:
 	queue_free()
 
 func _build_ui() -> void:
+	var vp_size := get_viewport().get_visible_rect().size
 	_root = Control.new()
 	_root.name = "IntroRoot"
 	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -88,16 +89,14 @@ func _build_ui() -> void:
 	_viewport_container = SubViewportContainer.new()
 	_viewport_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_viewport_container.stretch = true
+	_viewport_container.stretch_shrink = 2 if DisplayServer.screen_get_scale() >= 1.5 else 1
 	_viewport_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_viewport_container)
 	
-	var vp_size: Vector2 = get_viewport().get_visible_rect().size
 	_viewport = SubViewport.new()
 	_viewport.transparent_bg = true
 	_viewport.handle_input_locally = false
 	_viewport.gui_disable_input = true
-	if vp_size.x > 0 and vp_size.y > 0:
-		_viewport.size = Vector2i(vp_size)
 	_viewport_container.add_child(_viewport)
 	
 	var cam := Camera3D.new()
@@ -280,8 +279,6 @@ func skip() -> void:
 func _on_viewport_resized() -> void:
 	var vp_rect := get_viewport().get_visible_rect()
 	var vp_size := vp_rect.size
-	if is_instance_valid(_viewport) and vp_size.x > 0 and vp_size.y > 0:
-		_viewport.size = Vector2i(vp_size)
 	if is_instance_valid(_title_label):
 		_title_label.pivot_offset = vp_size * 0.5
 		var title_sz: int = clamp(int(vp_size.x * 0.08), 54, 104)

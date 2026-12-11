@@ -14,6 +14,7 @@ signal elimination_received(event: Dictionary)
 # Leave one second of margin before the server's 15-second seat-reconnection expiry.
 const CLIENT_RECONNECT_GRACE_MS := 14000
 const PREDICTION_MOVE_CACHE_LIMIT := 4096
+const POSE_PREDICTOR_FIELDS: Array[String] = ["x", "y", "z", "yaw", "pitch"]
 var client
 var room
 var predictor
@@ -525,7 +526,7 @@ func _on_state_changed(source_room: Variant, generation: int) -> void:
 							composite_world[String(car_id)] = vehicle_instances[car_id]
 						local_reconciler = predictor.sim({"input": input_handle, "world": composite_world, "step": Callable(self, "_predict_composite_step"), "smooth_ms": 80.0, "snap": 1.5})
 					else:
-						local_reconciler = predictor.reconciler(instance, {"input": input_handle, "fields": ["x", "y", "z", "vx", "vy", "vz", "health"], "step": Callable(self, "_predict_infantry_step"), "smooth_ms": 80.0, "snap": 1.5})
+						local_reconciler = predictor.reconciler(instance, {"input": input_handle, "fields": ["x", "y", "z", "vx", "vy", "vz"], "step": Callable(self, "_predict_infantry_step"), "smooth_ms": 80.0, "snap": 1.5})
 					# A room may report joined before its first state/controller is
 					# available. Bind event lifetime to the initialized prediction epoch.
 				if public_id != _username:
@@ -609,7 +610,7 @@ func prepare_remote_poses_for_frame(frame_id: int = -1) -> Dictionary:
 
 		if room != null and predictor != null and instances.has(username):
 			var instance = instances[username]
-			for field in ["x", "y", "z", "yaw", "pitch"]:
+			for field in POSE_PREDICTOR_FIELDS:
 				var value: float = predictor.value(instance, field)
 				if is_finite(value): pose[field] = value
 			var snapshot_time_ms := float(pose.get("pose_time_ms", render_time_ms))
@@ -617,11 +618,14 @@ func prepare_remote_poses_for_frame(frame_id: int = -1) -> Dictionary:
 			_pose_clock_raw_delta_ms = render_time_ms - snapshot_time_ms
 			_pose_clock_server_offset_ms = sdk_server_time_ms - snapshot_time_ms
 			_pose_clock_render_delta_ms = render_time_ms - sdk_server_time_ms
-			_pose_clock_coherent = is_finite(_pose_clock_raw_delta_ms) and is_finite(_pose_clock_server_offset_ms) and is_finite(_pose_clock_render_delta_ms) and absf(_pose_clock_render_delta_ms) <= 500.0
+			_pose_clock_coherent = is_finite(_pose_clock_render_delta_ms) and absf(_pose_clock_render_delta_ms) <= 500.0
 			if _pose_clock_coherent:
 				_pose_clock_samples += 1
-				pose["animation_time"] = maxf(0.0, snapshot_animation_time + _pose_clock_render_delta_ms / 1000.0)
-				pose["pose_time_ms"] = int(render_time_ms - _pose_clock_server_offset_ms)
+				if snapshot_animation_time > 0.0:
+					pose["animation_time"] = maxf(0.0, snapshot_animation_time + _pose_clock_render_delta_ms / 1000.0)
+				else:
+					pose["animation_time"] = 0.0
+				pose["pose_time_ms"] = int(render_time_ms)
 			else:
 				pose["animation_time"] = snapshot_animation_time
 				pose["pose_time_ms"] = int(snapshot_time_ms)
@@ -753,7 +757,10 @@ func _resolve_prediction_move(from: Vector3, to: Vector3) -> Vector3:
 	return result
 
 func _predict_server_step(ctx: Variant, state: Variant, command: Variant) -> void:
-	if state.health<=0.0: return
+	if _reconciled_instance != null:
+		if bool(_reconciled_instance.get("is_dead")): return
+		var hp: Variant = _reconciled_instance.get("health")
+		if hp != null and float(hp) <= 0.0: return
 	var result := DroneFlight.step(Vector3(state.x,state.y,state.z),Vector3(state.vx,state.vy,state.vz),command,float(ctx.dt))
 	state.x=result.position.x;state.y=result.position.y;state.z=result.position.z
 	state.vx=result.velocity.x;state.vy=result.velocity.y;state.vz=result.velocity.z
@@ -1009,8 +1016,8 @@ func send_switch(wid: String) -> void:
 	_desired_weapon = wid
 	if room != null: room.send_message("switch", {"weapon": wid})
 
-func send_loadout(primary: String, secondary: String, throwable: String) -> void:
-	if room != null: room.send_message("loadout", {"primary": primary, "secondary": secondary, "throwable": throwable, "manual_redeploy": true})
+func send_loadout(primary: String, secondary: String, throwable: String, tertiary: String = "") -> void:
+	if room != null: room.send_message("loadout", {"primary": primary, "secondary": secondary, "throwable": throwable, "tertiary": tertiary, "manual_redeploy": true})
 
 func send_respawn(loadout: Dictionary = {}) -> void:
 	if room != null: room.send_message("respawn", loadout)

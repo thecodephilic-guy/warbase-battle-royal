@@ -2,8 +2,6 @@ extends SceneTree
 
 const MAPS = [
 	"industrial",
-	"village",
-	"dust2",
 	"canyon",
 	"military_base",
 	"football",

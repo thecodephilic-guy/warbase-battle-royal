@@ -64,17 +64,10 @@ func _ready() -> void:
 	Input.use_accumulated_input = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
-	# Dynamic resolution scaling & anti-aliasing
-	# Use native 100% resolution with 4X MSAA on desktop to eliminate low-res FSR artifacts and edge lines
-	if OS.has_feature("web"):
-		get_viewport().msaa_3d = Viewport.MSAA_2X
-		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-		get_viewport().scaling_3d_scale = 1.0
-	else:
-		get_viewport().msaa_3d = Viewport.MSAA_4X
-		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-		get_viewport().scaling_3d_scale = 1.0
-		Engine.max_fps = GameState.target_fps
+	# Keep native resolution; reserve 4x MSAA for the explicit ultra preset.
+	apply_graphics_settings()
+	get_viewport().use_occlusion_culling = true
+	GameState.graphics_quality_changed.connect(apply_graphics_settings)
 
 	for a in OS.get_cmdline_user_args():
 		if a == "autotest":
@@ -119,6 +112,7 @@ func _ready() -> void:
 		_launch_intro()
 	else:
 		menu.visible = true
+		GameState.set_low_power_idle(true)
 	
 	net.state_received.connect(_on_state)
 	net.payload_ammo_received.connect(func(state: Dictionary) -> void:
@@ -157,6 +151,10 @@ func _return_after_connection_error(reason: String) -> void:
 	menu._show_toast(reason + ". Select a room to reconnect.", false)
 
 func _configure_ui_scale() -> void:
+	if OS.has_feature("web"):
+		preload("res://scripts/core/WebRenderBudget.gd").apply(get_viewport(), get_window().size, GameState.graphics_quality)
+	else:
+		_apply_native_render_scaling()
 	# Keep UI readable on large windows without squeezing the compact layout.
 	var window := get_window()
 	var pixels := Vector2(window.size)
@@ -187,6 +185,16 @@ func _on_deploy(reservation: Dictionary = {}) -> void:
 	_deploy_pending = true
 	menu.join_btn.disabled = true
 	var available: bool = await MapDownloadScript.ensure_loaded(self, requested_map, func(message: String) -> void: menu.join_btn.text = message)
+	var _threaded_map_ref: Resource = null
+	if available and not OS.has_feature("web") and DisplayServer.get_name() != "headless" and MapBuilderScript.MAP_GLBS.has(requested_map):
+		var map_path: String = MapBuilderScript.MAP_GLBS[requested_map]
+		if ResourceLoader.load_threaded_request(map_path, "PackedScene") == OK:
+			while ResourceLoader.load_threaded_get_status(map_path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+				if requested_map != GameState.selected_map:
+					break
+				await get_tree().process_frame
+			if ResourceLoader.load_threaded_get_status(map_path) == ResourceLoader.THREAD_LOAD_LOADED:
+				_threaded_map_ref = ResourceLoader.load_threaded_get(map_path)
 	_deploy_pending = false
 	menu._update_footer_selection()
 	if not available:
@@ -205,7 +213,6 @@ func _on_deploy(reservation: Dictionary = {}) -> void:
 
 func _map_center_for(map_id: String) -> Vector3:
 	match map_id:
-		"village": return Vector3(0.0, 0.0, -20.0)
 		"dam": return Vector3(0.0, 20.0, 20.0)
 		"skyline": return Vector3(0.0, 20.0, 0.0)
 		_: return Vector3.ZERO
@@ -222,6 +229,7 @@ func _align_player_to_battlefield(target_pos: Vector3) -> void:
 		player.head.rotation = Vector3.ZERO
 
 func _start_match(reservation: Dictionary = {}) -> void:
+	GameState.set_low_power_idle(false)
 	GameState.online_ready = GameState.practice_mode
 	if not GameState.practice_mode:
 		hud.show_preflight_deployment(GameState.selected_map, GameState.selected_mode, GameState.selected_drone_chassis)
@@ -293,6 +301,8 @@ func _start_match(reservation: Dictionary = {}) -> void:
 		net.connect_to(GameState.username, GameState.room_id if not GameState.room_id.is_empty() else "industrial-public", GameState.server_host, reservation)
 	
 	phase = Phase.PLAYING
+	CrazySDK.set_gameplay_active(true)
+	CrazySDK.update_room(GameState.room_id, not GameState.practice_mode, GameState.selected_map)
 	hud.visible = true
 	hud.set_drone_mobility(GameState.selected_drone_chassis)
 	hud.update_player_header(GameState.username, GameState.local_team, GameState.selected_mode)
@@ -405,20 +415,29 @@ func _on_scoreboard_closed() -> void:
 func _toggle_pause() -> void:
 	if phase == Phase.PLAYING:
 		phase = Phase.PAUSED
+		GameState.set_low_power_idle(true)
 		_set_thermal_view(false)
 		hud.set_drone_sensor(false)
 		get_tree().paused = true
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		hud.set_paused(true)
+		CrazySDK.set_gameplay_active(false)
 	elif phase == Phase.PAUSED:
 		phase = Phase.PLAYING
+		GameState.set_low_power_idle(false)
 		get_tree().paused = false
 		_capture_mouse()
 		hud.set_paused(false)
+		CrazySDK.set_gameplay_active(true)
 
 func _quit_to_menu() -> void:
+	var played_match := phase != Phase.MENU
+	CrazySDK.set_gameplay_active(false)
+	CrazySDK.update_room("", false, "")
 	_set_thermal_view(false)
-	if is_instance_valid(hud): hud.set_drone_sensor(false)
+	if is_instance_valid(hud):
+		hud.set_drone_sensor(false)
+		hud.clear_feed()
 	menu.stop_quick_match()
 	if is_instance_valid(tactical_map):
 		tactical_map.set_open(false)
@@ -447,22 +466,30 @@ func _quit_to_menu() -> void:
 	bots = null
 	mp = null
 	map_builder = null
+	_online_vehicles.clear()
 	hud.hide_preflight_deployment(true)
+	hud.clear_missile_lock(0)
 	hud.visible = false
 	hud.set_paused(false)
 	hud.set_dead(false, 0)
+	phase = Phase.MENU
+	GameState.set_low_power_idle(true)
 	hud.hide_board()
 	menu.visible = true
-	phase = Phase.MENU
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if played_match:
+		CrazySDK.maybe_show_midgame_ad()
 
 func _launch_intro() -> void:
+	GameState.set_low_power_idle(false)
 	if is_instance_valid(intro):
 		intro.queue_free()
 	menu.visible = false
 	intro = IntroScript.new()
 	intro.intro_finished.connect(func() -> void:
 		menu.visible = true
+		if phase == Phase.MENU:
+			GameState.set_low_power_idle(true)
 	)
 	add_child(intro)
 
@@ -791,7 +818,7 @@ func _on_conn(connected_now: bool) -> void:
 		menu.confirm_quick_match()
 		hud.set_preflight_stage(2, "AVIONICS ARMED — SYNCHRONIZING BATTLESPACE...")
 		hud.set_connection_status("Synchronizing match…")
-		if phase != Phase.DEAD: net.send_loadout(GameState.selected_primary, GameState.selected_secondary, GameState.selected_throwable)
+		if phase != Phase.DEAD: net.send_loadout(GameState.selected_primary, GameState.selected_secondary, GameState.selected_throwable, GameState.selected_tertiary)
 		if weapons and phase != Phase.DEAD:
 			net.send_switch(String(weapons.current_config()["id"]))
 	else:
@@ -818,6 +845,7 @@ func _on_dead() -> void:
 	_next_respawn_request_ms = 0
 	hud.set_dead(true, 3)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	CrazySDK.set_gameplay_active(false)
 	GameState.record_local_death()
 
 func _do_respawn(pos: Vector3) -> void:
@@ -839,6 +867,7 @@ func _do_respawn(pos: Vector3) -> void:
 		weapons.reset_after_respawn()
 
 	phase = Phase.PLAYING
+	CrazySDK.set_gameplay_active(true)
 	hud.set_dead(false, 0)
 	var mh := GameState.max_health_for_chassis(GameState.selected_drone_chassis)
 	hud.set_health(mh, mh)
@@ -882,7 +911,7 @@ func _process(delta: float) -> void:
 				_do_respawn(spawn + Vector3.UP * GameState.DRONE_SPAWN_OFFSET)
 			elif net.connected and Time.get_ticks_msec() >= _next_respawn_request_ms:
 				var loadout := {"primary": GameState.selected_primary, "secondary": GameState.selected_secondary,
-					"throwable": GameState.selected_throwable, "chassis": GameState.selected_drone_chassis} if _redeploy_queued else {}
+					"tertiary": GameState.selected_tertiary, "throwable": GameState.selected_throwable, "chassis": GameState.selected_drone_chassis} if _redeploy_queued else {}
 				_respawn_attempts += 1
 				# After 2 unacknowledged attempts, fallback to standard weapons in case remote server is older deployment
 				if _respawn_attempts >= 2 and _redeploy_queued:
@@ -1003,3 +1032,65 @@ func _autotest_tick(delta: float) -> void:
 		await get_tree().process_frame
 		await get_tree().process_frame
 		get_tree().quit()
+
+## Compute desktop 3D render scale and hardware upscaler per OS (MetalFX Spatial on macOS, FSR 1 on Windows/Linux).
+static func native_render_policy(pixels: Vector2, quality: String, os_name: String) -> Dictionary:
+	if pixels.x <= 1.0 or pixels.y <= 1.0:
+		return {"mode": Viewport.SCALING_3D_MODE_BILINEAR, "scale": 1.0}
+	var budget := 1920.0 * 1080.0
+	match quality:
+		"low": budget = 1280.0 * 720.0
+		"medium": budget = 1600.0 * 900.0
+		"ultra": budget = 2560.0 * 1440.0
+	var area := maxf(1.0, pixels.x * pixels.y)
+	var target_scale := clampf(sqrt(budget / area), 0.50, 1.0)
+	if target_scale >= 0.99:
+		return {"mode": Viewport.SCALING_3D_MODE_BILINEAR, "scale": 1.0}
+	var mode := Viewport.SCALING_3D_MODE_METALFX_SPATIAL if os_name == "macOS" else Viewport.SCALING_3D_MODE_FSR
+	return {"mode": mode, "scale": target_scale}
+
+func _apply_native_render_scaling() -> void:
+	var vp := get_viewport()
+	if DisplayServer.get_name() != "headless":
+		var tex := vp.get_texture()
+		var pixels := Vector2(tex.get_size()) if tex != null else Vector2.ZERO
+		if pixels.x <= 1.0 or pixels.y <= 1.0:
+			pixels = Vector2(get_window().size) * maxf(1.0, DisplayServer.screen_get_scale())
+		var policy := native_render_policy(pixels, GameState.graphics_quality, OS.get_name())
+		var mode := int(policy["mode"])
+		var target_scale := float(policy["scale"])
+		if vp.scaling_3d_mode != mode:
+			vp.scaling_3d_mode = mode as Viewport.Scaling3DMode
+		if not is_equal_approx(vp.scaling_3d_scale, target_scale):
+			vp.scaling_3d_scale = target_scale
+		if mode == Viewport.SCALING_3D_MODE_FSR:
+			vp.fsr_sharpness = 0.2
+	else:
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		vp.scaling_3d_scale = 1.0
+
+func apply_graphics_settings(_new_quality: String = "") -> void:
+	if OS.has_feature("web"):
+		preload("res://scripts/core/WebRenderBudget.gd").apply(get_viewport(), get_window().size, GameState.graphics_quality)
+	else:
+		get_viewport().msaa_3d = Viewport.MSAA_4X if GameState.graphics_quality == "ultra" else Viewport.MSAA_2X
+		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+		_apply_native_render_scaling()
+		call_deferred("_apply_native_render_scaling")
+		if GameState.graphics_quality == "ultra":
+			RenderingServer.directional_shadow_atlas_set_size(4096, true)
+		elif GameState.graphics_quality in ["low", "medium"]:
+			RenderingServer.directional_shadow_atlas_set_size(1024, true)
+		else:
+			RenderingServer.directional_shadow_atlas_set_size(2048, true)
+		GameState.apply_frame_limit()
+	if is_instance_valid(hud) and is_instance_valid(hud._cinematic_lens):
+		hud._cinematic_lens.visible = GameState.graphics_quality == "ultra" and not hud._thermal_feed.visible
+	if is_instance_valid(map_builder) and map_builder.has_method("apply_quality"):
+		map_builder.apply_quality(GameState.graphics_quality)
+
+func _exit_tree() -> void:
+	if is_instance_valid(get_window()) and get_window().size_changed.is_connected(_configure_ui_scale):
+		get_window().size_changed.disconnect(_configure_ui_scale)
+	if GameState.graphics_quality_changed.is_connected(apply_graphics_settings):
+		GameState.graphics_quality_changed.disconnect(apply_graphics_settings)
