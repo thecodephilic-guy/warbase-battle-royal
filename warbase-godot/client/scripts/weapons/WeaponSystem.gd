@@ -91,7 +91,16 @@ var _casing_container: Node3D
 static var _casing_mesh: CylinderMesh = null
 static var _casing_mat: StandardMaterial3D = null
 static var _blast_crater_mesh: QuadMesh = null
+static var _blast_crater_mat: StandardMaterial3D = null
 static var _blast_crater_texture: ImageTexture = null
+static var _shared_tracer_box: BoxMesh = null
+static var _shared_tracer_mat: StandardMaterial3D = null
+static var _shared_laser_mat: StandardMaterial3D = null
+static var _shared_dust_mat: StandardMaterial3D = null
+static var _flash_quad: QuadMesh = null
+static var _flash_shader: Shader = null
+static var _flash_mat: ShaderMaterial = null
+static var _web_shaders_warmed := false
 
 func current_config() -> Dictionary:
 	return GameState.WEAPONS[active_index]
@@ -163,25 +172,29 @@ func setup(p: WarPlayer, cam: Camera3D, net_ref: WarNetwork, world_ref: Node3D) 
 	world_ref.add_child(_radar_highlight)
 	
 	# Pool tracers so sustained dual fire does not allocate scene nodes.
-	var tracer_box := BoxMesh.new()
-	tracer_box.size = Vector3(0.018, 0.018, 1.0)
-	_tracer_mat = StandardMaterial3D.new()
-	_tracer_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_tracer_mat.albedo_color = Color(1.0, 0.86, 0.58)
-	_tracer_mat.emission_enabled = true
-	_tracer_mat.emission = Color(1.0, 0.70, 0.35)
-	_tracer_mat.emission_energy_multiplier = 1.8
-	
-	_laser_mat = StandardMaterial3D.new()
-	_laser_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_laser_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_laser_mat.albedo_color = Color("00e5ff")
-	_laser_mat.emission_enabled = true
-	_laser_mat.emission = Color("00e5ff")
-	_laser_mat.emission_energy_multiplier = 4.2
+	if not _shared_tracer_box:
+		_shared_tracer_box = BoxMesh.new()
+		_shared_tracer_box.size = Vector3(0.018, 0.018, 1.0)
+	if not _shared_tracer_mat:
+		_shared_tracer_mat = StandardMaterial3D.new()
+		_shared_tracer_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_shared_tracer_mat.albedo_color = Color(1.0, 0.86, 0.58)
+		_shared_tracer_mat.emission_enabled = true
+		_shared_tracer_mat.emission = Color(1.0, 0.70, 0.35)
+		_shared_tracer_mat.emission_energy_multiplier = 1.8
+	_tracer_mat = _shared_tracer_mat
+	if not _shared_laser_mat:
+		_shared_laser_mat = StandardMaterial3D.new()
+		_shared_laser_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_shared_laser_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_shared_laser_mat.albedo_color = Color("00e5ff")
+		_shared_laser_mat.emission_enabled = true
+		_shared_laser_mat.emission = Color("00e5ff")
+		_shared_laser_mat.emission_energy_multiplier = 4.2
+	_laser_mat = _shared_laser_mat
 	for i in TRACER_POOL:
 		var mi := MeshInstance3D.new()
-		mi.mesh = tracer_box
+		mi.mesh = _shared_tracer_box
 		mi.material_override = _tracer_mat
 		mi.visible = false
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -223,14 +236,15 @@ func setup(p: WarPlayer, cam: Camera3D, net_ref: WarNetwork, world_ref: Node3D) 
 		_dust_mesh = SphereMesh.new()
 		_dust_mesh.radius = 0.08
 		_dust_mesh.height = 0.16
-	var shared_dust_mat := StandardMaterial3D.new()
-	shared_dust_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	shared_dust_mat.albedo_color = Color(0.7, 0.68, 0.65, 0.45)
-	shared_dust_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if not _shared_dust_mat:
+		_shared_dust_mat = StandardMaterial3D.new()
+		_shared_dust_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_shared_dust_mat.albedo_color = Color(0.7, 0.68, 0.65, 0.45)
+		_shared_dust_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	for i in DUST_POOL:
 		var dmi := MeshInstance3D.new()
 		dmi.mesh = _dust_mesh
-		dmi.material_override = shared_dust_mat
+		dmi.material_override = _shared_dust_mat
 		dmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		dmi.visible = false
 		_dust_container.add_child(dmi)
@@ -238,14 +252,17 @@ func setup(p: WarPlayer, cam: Camera3D, net_ref: WarNetwork, world_ref: Node3D) 
 		
 	# Muzzle flash
 	_flash_mesh = MeshInstance3D.new()
-	var flash_quad := QuadMesh.new()
-	flash_quad.size = Vector2(0.16, 0.16)
-	_flash_mesh.mesh = flash_quad
-	var flash_shader := Shader.new()
-	flash_shader.code = "shader_type spatial; render_mode unshaded, blend_add, cull_disabled, depth_draw_never; void fragment(){ vec2 p=UV*2.0-1.0; float r=length(p); float a=atan(p.y,p.x); float lobes=0.45+0.35*pow(abs(cos(a*3.0)),5.0); float flare=1.0-smoothstep(lobes*0.25,lobes,r); float core=1.0-smoothstep(0.03,0.22,r); ALBEDO=mix(vec3(1.0,0.38,0.08),vec3(1.0,0.94,0.75),core); EMISSION=ALBEDO*2.0; ALPHA=clamp(flare+core,0.0,1.0); }"
-	var fm := ShaderMaterial.new()
-	fm.shader = flash_shader
-	_flash_mesh.material_override = fm
+	if not _flash_quad:
+		_flash_quad = QuadMesh.new()
+		_flash_quad.size = Vector2(0.16, 0.16)
+	_flash_mesh.mesh = _flash_quad
+	if not _flash_shader:
+		_flash_shader = Shader.new()
+		_flash_shader.code = "shader_type spatial; render_mode unshaded, blend_add, cull_disabled, depth_draw_never; void fragment(){ vec2 p=UV*2.0-1.0; float r=length(p); float a=atan(p.y,p.x); float lobes=0.45+0.35*pow(abs(cos(a*3.0)),5.0); float flare=1.0-smoothstep(lobes*0.25,lobes,r); float core=1.0-smoothstep(0.03,0.22,r); ALBEDO=mix(vec3(1.0,0.38,0.08),vec3(1.0,0.94,0.75),core); EMISSION=ALBEDO*2.0; ALPHA=clamp(flare+core,0.0,1.0); }"
+	if not _flash_mat:
+		_flash_mat = ShaderMaterial.new()
+		_flash_mat.shader = _flash_shader
+	_flash_mesh.material_override = _flash_mat
 	_flash_mesh.visible = false
 	add_child(_flash_mesh)
 	
@@ -278,6 +295,47 @@ func setup(p: WarPlayer, cam: Camera3D, net_ref: WarNetwork, world_ref: Node3D) 
 		mi.visible = false
 		_casing_container.add_child(mi)
 		_casings.append({"node": mi, "vel": Vector3.ZERO, "rot_axis": Vector3.RIGHT, "rot_speed": 0.0, "active": false, "age": 0.0, "bounced": false})
+	if OS.has_feature("web") and not _web_shaders_warmed:
+		prewarm_web_shaders.call_deferred()
+
+func prewarm_web_shaders() -> void:
+	if _web_shaders_warmed or not is_instance_valid(camera): return
+	_web_shaders_warmed = true
+	var warm_pos := camera.global_position - camera.global_basis.z * 5.0
+	var warm_slots: Array[Dictionary] = []
+	if is_instance_valid(_flash_mesh):
+		_flash_mesh.global_position = warm_pos
+		_flash_mesh.scale = Vector3.ONE * 0.002
+		_flash_mesh.visible = true
+		warm_slots.append({"node": _flash_mesh})
+	if not _tracers.is_empty():
+		var tslot: Dictionary = _tracers[_tracers.size() - 1]
+		var tmi: MeshInstance3D = tslot["node"]
+		tmi.global_position = warm_pos
+		tmi.scale = Vector3.ONE * 0.002
+		tmi.visible = true
+		warm_slots.append(tslot)
+	if not _sparks.is_empty():
+		var sslot: Dictionary = _sparks[_sparks.size() - 1]
+		var smi: MeshInstance3D = sslot["node"]
+		smi.global_position = warm_pos
+		smi.scale = Vector3.ONE * 0.002
+		smi.visible = true
+		warm_slots.append(sslot)
+	if not _dusts.is_empty():
+		var dslot: Dictionary = _dusts[_dusts.size() - 1]
+		var dmi: MeshInstance3D = dslot["node"]
+		dmi.global_position = warm_pos
+		dmi.scale = Vector3.ONE * 0.002
+		dmi.visible = true
+		warm_slots.append(dslot)
+	await get_tree().process_frame
+	for slot in warm_slots:
+		if bool(slot.get("active", false)): continue
+		var node: Node3D = slot.get("node")
+		if is_instance_valid(node):
+			node.scale = Vector3.ONE
+			node.visible = false
 
 func _muzzle_global(weapon_id: String = "") -> Vector3:
 	var visual := player.get("_drone_visual") as Node3D
@@ -602,14 +660,16 @@ func spawn_blast_crater(pos: Vector3, radius: float = 1.2) -> void:
 	if not _blast_crater_mesh:
 		_blast_crater_mesh = QuadMesh.new()
 		_blast_crater_mesh.size = Vector2(radius * 2.0, radius * 2.0)
+	if not _blast_crater_mat:
+		_blast_crater_mat = StandardMaterial3D.new()
+		_blast_crater_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_blast_crater_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_blast_crater_mat.albedo_texture = _get_blast_crater_texture()
 	var decal := MeshInstance3D.new()
 	decal.mesh = _blast_crater_mesh
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_texture = _get_blast_crater_texture()
-	decal.material_override = mat
+	decal.material_override = _blast_crater_mat
 	decal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	decal.visibility_range_end = 60.0
 	world.add_child(decal)
 	decal.global_position = hit_pos + normal * 0.015
 	if absf(normal.y) < 0.98:
@@ -675,6 +735,7 @@ func _spawn_impact(pos: Vector3, normal: Vector3, spark_count := 4, surface_hit 
 	di.mesh = _decal_mesh
 	di.material_override = _decal_mat
 	di.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	di.visibility_range_end = 45.0
 	world.add_child(di)
 	di.global_position = pos + normal * 0.01
 	var up_vec := Vector3.UP if absf(normal.y) < 0.9 else Vector3.RIGHT

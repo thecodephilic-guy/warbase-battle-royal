@@ -9,6 +9,7 @@ var _trail_distance := 0.0
 var shooter: CharacterBody3D
 var damage := 0.0
 var target_node: Node3D = null
+var _effects_ref: Node = null
 
 static func launch(parent: Node3D, weapon: String, origin: Vector3, direction: Vector3, speed: float, duration: float, offline_shooter: CharacterBody3D = null, offline_damage: float = 0.0, target: Node3D = null) -> Node3D:
 	var missile := new()
@@ -63,11 +64,12 @@ func _physics_process(delta: float) -> void:
 			queue_free()
 			return
 	var travel := global_position.distance_to(destination)
-	var effects := get_tree().get_first_node_in_group("drone_combat_effects")
+	if not is_instance_valid(_effects_ref):
+		_effects_ref = get_tree().get_first_node_in_group("drone_combat_effects")
 	var sample_distance := 0.6 - _trail_distance
 	var emitted := 0
 	while sample_distance <= travel and emitted < 12:
-		if effects: effects.call("missile_trail", global_position.lerp(destination, sample_distance / maxf(travel, 0.0001)))
+		if _effects_ref: _effects_ref.call("missile_trail", global_position.lerp(destination, sample_distance / maxf(travel, 0.0001)))
 		sample_distance += 0.6
 		emitted += 1
 	_trail_distance = fmod(_trail_distance + travel, 0.6)

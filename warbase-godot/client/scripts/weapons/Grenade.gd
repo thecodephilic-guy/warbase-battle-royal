@@ -29,6 +29,10 @@ static func throw(world: Node, pos: Vector3, vel: Vector3, spin: Vector3 = Vecto
 	g.angular_velocity = spin if spin.length() > 0.1 else Vector3(randf_range(16.0, 24.0), randf_range(-8.0, 8.0), randf_range(-6.0, 6.0))
 	return g
 
+static var _impact_body_mat: StandardMaterial3D = null
+static var _impact_stripe_mat: StandardMaterial3D = null
+var _model_root: Node3D = null
+
 func configure(kind: String) -> void:
 	throwable_id = kind
 	var config: Dictionary = GameState.THROWABLES.get(kind, GameState.THROWABLES["frag"])
@@ -38,19 +42,22 @@ func configure(kind: String) -> void:
 	if kind == "impact":
 		var body := get_node_or_null("ModelRoot/Body") as MeshInstance3D
 		if body:
-			var material := StandardMaterial3D.new()
-			material.albedo_color = Color("384249")
-			material.metallic = 0.55
-			material.roughness = 0.6
-			body.material_override = material
+			if _impact_body_mat == null:
+				_impact_body_mat = StandardMaterial3D.new()
+				_impact_body_mat.albedo_color = Color("384249")
+				_impact_body_mat.metallic = 0.55
+				_impact_body_mat.roughness = 0.6
+			body.material_override = _impact_body_mat
 		var stripe := get_node_or_null("ModelRoot/HazardStripe") as MeshInstance3D
 		if stripe:
-			var material := StandardMaterial3D.new()
-			material.albedo_color = Color("d48742")
-			stripe.material_override = material
+			if _impact_stripe_mat == null:
+				_impact_stripe_mat = StandardMaterial3D.new()
+				_impact_stripe_mat.albedo_color = Color("d48742")
+			stripe.material_override = _impact_stripe_mat
 
 func _ready() -> void:
 	add_to_group("grenades")
+	_model_root = get_node_or_null("ModelRoot") as Node3D
 	for node_name in ["ModelRoot/FuseWick", "ModelRoot/FuseLight"]:
 		var indicator = get_node_or_null(node_name)
 		if indicator: indicator.visible = false
@@ -81,9 +88,8 @@ func _physics_process(delta: float) -> void:
 				_done = true
 				_detonate()
 				return
-		var model := get_node_or_null("ModelRoot") as Node3D
-		if model:
-			model.rotation += angular_velocity * dt
+		if is_instance_valid(_model_root):
+			_model_root.rotation += angular_velocity * dt
 		angular_velocity *= maxf(0.0, 1.0 - 0.12 * dt)
 	
 	if not GameState.practice_mode and _t >= 6.0:
@@ -92,6 +98,9 @@ func _physics_process(delta: float) -> void:
 	if GameState.practice_mode and _t >= fuse:
 		_done = true
 		_detonate()
+
+static var _burst_mesh: SphereMesh = null
+static var _ring_mesh: TorusMesh = null
 
 func _detonate() -> void:
 	var origin := global_position
@@ -106,28 +115,31 @@ func _detonate() -> void:
 		if bm and bm.has_method("report_noise"):
 			bm.report_noise(origin, 60.0)
 			
-		# 1. High-Energy Central Fireball Burst
+		# 1. High-Energy Central Fireball Burst (static mesh reuse)
+		if _burst_mesh == null:
+			_burst_mesh = SphereMesh.new()
+			_burst_mesh.radius = 0.75
+			_burst_mesh.height = 1.5
 		var burst := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 0.75
-		sm.height = 1.5
-		burst.mesh = sm
+		burst.mesh = _burst_mesh
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.albedo_color = Color(1.0, 0.55, 0.12)
 		burst.material_override = m
 		burst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		parent_node.add_child(burst)
 		burst.global_position = origin
 		
-		# 2. Expanding Shockwave Ring (Flat on ground)
+		# 2. Expanding Shockwave Ring (Flat on ground, static mesh reuse)
+		if _ring_mesh == null:
+			_ring_mesh = TorusMesh.new()
+			_ring_mesh.inner_radius = 0.8
+			_ring_mesh.outer_radius = 1.2
+			_ring_mesh.rings = 16
+			_ring_mesh.ring_segments = 12
 		var ring := MeshInstance3D.new()
-		var tm := TorusMesh.new()
-		tm.inner_radius = 0.8
-		tm.outer_radius = 1.2
-		tm.rings = 16
-		tm.ring_segments = 12
-		ring.mesh = tm
+		ring.mesh = _ring_mesh
 		var rmat := StandardMaterial3D.new()
 		rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		rmat.albedo_color = Color(1.0, 0.85, 0.45, 0.75)
@@ -137,68 +149,39 @@ func _detonate() -> void:
 		parent_node.add_child(ring)
 		ring.global_position = origin + Vector3(0, 0.08, 0)
 		
-		# 3. Dynamic Flash Lighting with high falloff
-		var light := OmniLight3D.new()
-		light.light_color = Color(1.0, 0.72, 0.35)
-		light.light_energy = 8.5
-		light.omni_range = 18.0
-		parent_node.add_child(light)
-		light.global_position = origin + Vector3(0, 0.4, 0)
+		# 3. Dynamic Flash Lighting with high falloff (distance-gated, no shadows)
+		var cam := get_viewport().get_camera_3d()
+		var light: OmniLight3D = null
+		if cam == null or origin.distance_squared_to(cam.global_position) <= 4225.0:
+			light = OmniLight3D.new()
+			light.light_color = Color(1.0, 0.72, 0.35)
+			light.light_energy = 8.5
+			light.omni_range = 18.0
+			light.shadow_enabled = false
+			parent_node.add_child(light)
+			light.global_position = origin + Vector3(0, 0.4, 0)
 		
-		# 4. Billowing Smoke Plumes
-		for i in 6:
-			var smoke := MeshInstance3D.new()
-			var ssm := SphereMesh.new()
-			ssm.radius = 0.4
-			ssm.height = 0.8
-			smoke.mesh = ssm
-			var smat := StandardMaterial3D.new()
-			smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			smat.albedo_color = Color(0.25, 0.23, 0.22, 0.65)
-			smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			smoke.material_override = smat
-			smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			parent_node.add_child(smoke)
-			smoke.global_position = origin + Vector3(randf_range(-0.5, 0.5), randf_range(0.2, 0.8), randf_range(-0.5, 0.5))
-			var stw := get_tree().create_tween()
-			var target_pos := smoke.global_position + Vector3(randf_range(-2.5, 2.5), randf_range(1.5, 3.5), randf_range(-2.5, 2.5))
-			stw.tween_property(smoke, "global_position", target_pos, 0.95)
-			stw.set_parallel(true)
-			stw.tween_property(smoke, "scale", Vector3(2.5, 2.5, 2.5), 0.95)
-			stw.tween_property(smat, "albedo_color:a", 0.0, 0.95)
-			stw.chain().tween_callback(smoke.queue_free)
-		
-		# 5. Flying Shrapnel Sparks
-		for i in 14:
-			var spark := MeshInstance3D.new()
-			var spm := SphereMesh.new()
-			spm.radius = 0.04
-			spm.height = 0.08
-			spark.mesh = spm
-			var smat := StandardMaterial3D.new()
-			smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			smat.albedo_color = Color(1.0, 0.85, 0.3, 0.95)
-			spark.material_override = smat
-			spark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			parent_node.add_child(spark)
-			spark.global_position = origin
-			var dir := Vector3(randf_range(-1, 1), randf_range(0.2, 1.2), randf_range(-1, 1)).normalized()
-			var dist := randf_range(4.0, 8.5)
-			var tw := get_tree().create_tween()
-			tw.tween_property(spark, "global_position", origin + dir * dist, 0.5)
-			tw.chain().tween_callback(spark.queue_free)
+		# 4 & 5. Route smoke plumes and sparks through MultiMesh combat effects pool
+		var effects := get_tree().get_first_node_in_group("drone_combat_effects")
+		if effects:
+			if effects.has_method("missile_explosion"):
+				effects.call("missile_explosion", origin)
+			if effects.has_method("deflect_sparks"):
+				effects.call("deflect_sparks", origin + Vector3(0, 0.15, 0), Vector3.UP)
 			
-		# Animate fireball, shockwave, and flash light decay
-		var tw2 := get_tree().create_tween()
+		# Animate fireball, shockwave, and flash light decay (node-bound tween)
+		var tw2 := burst.create_tween()
 		tw2.tween_property(burst, "scale", Vector3(2.6, 2.6, 2.6), 0.28)
 		tw2.set_parallel(true)
 		tw2.tween_property(m, "albedo_color", Color(0.18, 0.12, 0.10, 0.0), 0.28)
 		tw2.tween_property(ring, "scale", Vector3(4.5, 1.0, 4.5), 0.35)
 		tw2.tween_property(rmat, "albedo_color:a", 0.0, 0.35)
-		tw2.tween_property(light, "light_energy", 0.0, 0.32)
+		if is_instance_valid(light):
+			tw2.tween_property(light, "light_energy", 0.0, 0.32)
 		tw2.chain().tween_callback(burst.queue_free)
 		tw2.tween_callback(ring.queue_free)
-		tw2.tween_callback(light.queue_free)
+		if is_instance_valid(light):
+			tw2.tween_callback(light.queue_free)
 		
 		# 6. Apply Screen Shake Trauma to Local Player based on blast proximity
 		var local_player: Node3D = parent_node.get_node_or_null("Player") as Node3D

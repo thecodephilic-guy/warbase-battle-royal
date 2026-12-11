@@ -48,9 +48,12 @@ func set_driving(driving: bool) -> void:
 		process_mode = Node.PROCESS_MODE_INHERIT
 
 var _col: CollisionShape3D
+var _wsys_ref: Node = null
+var _effects_ref: Node = null
 func _ready() -> void:
 	add_to_group("local_player")
 	_col = $CollisionShape3D
+	_wsys_ref = get_node_or_null("../WeaponSystem")
 	collision_layer = 2
 	collision_mask = 1 | 4
 	max_health = float(GameState.max_health_for_chassis(GameState.selected_drone_chassis))
@@ -157,7 +160,9 @@ func _process(delta: float) -> void:
 	rotation.y = body_yaw
 	head.position = Vector3(0,0.18,0)
 	head.rotation = Vector3(clampf(pitch+recoil_pitch,-1.48,1.48),wrapf(yaw - body_yaw + recoil_yaw, -PI, PI),0)
-	var wsys := get_node_or_null("../WeaponSystem")
+	if not is_instance_valid(_wsys_ref):
+		_wsys_ref = get_node_or_null("../WeaponSystem")
+	var wsys := _wsys_ref
 	_update_drone_chase_camera(wsys.ads_amount if wsys else 0.0)
 	var target_fov := GameState.BASE_FOV
 	if wsys and wsys.ads_amount>0.001: target_fov = lerpf(GameState.BASE_FOV, wsys.drone_optic_fov(), wsys.ads_amount)
@@ -254,10 +259,11 @@ func _physics_process(delta: float) -> void:
 		_hull_critical_timer += delta
 		if _hull_critical_timer >= 0.20:
 			_hull_critical_timer = 0.0
-			var effects = get_tree().get_first_node_in_group("drone_combat_effects")
-			if effects and effects.has_method("emit_critical_hull_smoke"):
+			if not is_instance_valid(_effects_ref):
+				_effects_ref = get_tree().get_first_node_in_group("drone_combat_effects")
+			if _effects_ref and _effects_ref.has_method("emit_critical_hull_smoke"):
 				var rear_offset := Vector3(sin(body_yaw), 0.12, cos(body_yaw)) * 0.35
-				effects.call("emit_critical_hull_smoke", global_position + rear_offset, velocity)
+				_effects_ref.call("emit_critical_hull_smoke", global_position + rear_offset, velocity)
 	var chassis := GameState.selected_drone_chassis
 	var tracked := chassis in ["tracked", "wheels"]
 	if not tracked and not is_dead and is_inside_tree():
@@ -270,12 +276,13 @@ func _physics_process(delta: float) -> void:
 				var ray_down := PhysicsRayQueryParameters3D.create(global_position, global_position + Vector3.DOWN * 4.5, 1, [get_rid()])
 				var hit := space_state.intersect_ray(ray_down)
 				if not hit.is_empty():
-					var effects = get_tree().get_first_node_in_group("drone_combat_effects")
-					if effects and effects.has_method("ground_dust"):
+					if not is_instance_valid(_effects_ref):
+						_effects_ref = get_tree().get_first_node_in_group("drone_combat_effects")
+					if _effects_ref and _effects_ref.has_method("ground_dust"):
 						var ground_pos: Vector3 = hit["position"]
 						if global_position.distance_to(ground_pos) > 0.4:
 							var dust_vel := Vector3(randf_range(-1.2, 1.2), 0.15, randf_range(-1.2, 1.2))
-							effects.ground_dust(ground_pos, dust_vel)
+							_effects_ref.ground_dust(ground_pos, dust_vel)
 	var steer := Input.get_axis("move_left", "move_right")
 	var throttle := Input.get_axis("move_back", "move_forward")
 	if tracked and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and get_window().has_focus():

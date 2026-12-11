@@ -44,6 +44,8 @@ var _contact_shadow: MeshInstance3D
 var _remote_engine_audio: AudioStreamPlayer3D
 var _remote_critical_smoke_timer := 0.0
 var _remote_flash_light: OmniLight3D
+var _effects_ref: Node = null
+var _offscreen_culled := false
 
 # Cosmetic ground sampling budget & cache
 var _ground_sample_timer := 0.0
@@ -388,6 +390,7 @@ func _ready() -> void:
 	_remote_flash_light.light_color = Color(1.0, 0.88, 0.45)
 	_remote_flash_light.light_energy = 0.0
 	_remote_flash_light.omni_range = 6.0
+	_remote_flash_light.shadow_enabled = false
 	_remote_flash_light.visible = false
 	add_child(_remote_flash_light)
 	if is_instance_valid(name_label):
@@ -557,10 +560,11 @@ func push_state(st: Dictionary) -> void:
 func react_to_shot(target: Vector3 = Vector3.INF) -> void:
 	if not dead:
 		_shot_kick = 1.0
-		if is_instance_valid(_remote_flash_light):
+		var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+		if is_instance_valid(_remote_flash_light) and (cam == null or global_position.distance_squared_to(cam.global_position) <= 2025.0):
 			_remote_flash_light.visible = true
 			_remote_flash_light.light_energy = 3.0
-			var tw := create_tween()
+			var tw := _remote_flash_light.create_tween()
 			tw.tween_property(_remote_flash_light, "light_energy", 0.0, 0.06)
 			tw.tween_callback(func() -> void:
 				if is_instance_valid(_remote_flash_light):
@@ -590,10 +594,11 @@ func interpolate(delta: float = 0.016) -> void:
 		_remote_critical_smoke_timer += delta
 		if _remote_critical_smoke_timer >= 0.25:
 			_remote_critical_smoke_timer = 0.0
-			var effects = get_tree().get_first_node_in_group("drone_combat_effects")
-			if effects and effects.has_method("emit_critical_hull_smoke"):
+			if not is_instance_valid(_effects_ref):
+				_effects_ref = get_tree().get_first_node_in_group("drone_combat_effects")
+			if _effects_ref and _effects_ref.has_method("emit_critical_hull_smoke"):
 				var rear_offset := global_transform.basis.z * 0.35 + Vector3.UP * 0.12
-				effects.call("emit_critical_hull_smoke", global_position + rear_offset, _visual_velocity)
+				_effects_ref.call("emit_critical_hull_smoke", global_position + rear_offset, _visual_velocity)
 	_lod_timer += delta
 	if _lod_timer >= 0.2:
 		_lod_timer = 0.0
@@ -686,6 +691,16 @@ func apply_sdk_pose(st: Dictionary, delta: float = 0.016) -> void:
 	global_position = new_pos
 	quaternion = new_quat
 
+	if _offscreen_culled:
+		var cam := get_viewport().get_camera_3d()
+		if cam and cam.is_position_in_frustum(global_position):
+			_offscreen_culled = false
+			if is_instance_valid(drone):
+				drone.visible = not drone.crash_hidden
+		else:
+			_update_engine_audio()
+			return
+
 	_update_remote_ground_surface(delta)
 
 	var yaw := global_rotation.y
@@ -733,8 +748,9 @@ func _update_distance_lod() -> void:
 		return
 	var distance := global_position.distance_to(camera.global_position)
 	var camera_inside := Vector2(global_position.x - camera.global_position.x, global_position.z - camera.global_position.z).length() < 0.65 and absf(global_position.y - camera.global_position.y) < 0.7
+	_offscreen_culled = distance > 8.0 and not camera.is_position_in_frustum(global_position)
 	if is_instance_valid(drone):
-		drone.visible = not camera_inside and not drone.crash_hidden
+		drone.visible = not camera_inside and not drone.crash_hidden and not _offscreen_culled
 	_render_delay = 0.08 if distance <= 35.0 else (0.12 if distance <= 120.0 else 0.28)
 
 	var target_lod := _current_lod

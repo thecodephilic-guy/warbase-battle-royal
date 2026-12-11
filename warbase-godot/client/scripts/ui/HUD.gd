@@ -485,6 +485,7 @@ class DroneSensorReticle extends Control:
 
 class DroneMissileGuidanceHUD extends Control:
 	var weapons_ref: Node
+	var _was_missile_active := false
 	
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -492,7 +493,12 @@ class DroneMissileGuidanceHUD extends Control:
 		resized.connect(queue_redraw)
 		
 	func _process(_delta: float) -> void:
-		if visible:
+		var missile_active := false
+		if visible and is_instance_valid(weapons_ref):
+			var cfg := weapons_ref.call("current_config") as Dictionary
+			missile_active = cfg.has("missile_speed")
+		if missile_active or _was_missile_active:
+			_was_missile_active = missile_active
 			queue_redraw()
 			
 	func _draw() -> void:

@@ -7,8 +7,10 @@ const DEBRIS_LIMIT := 48
 const WRECK_LIFETIME := 4.8
 
 class Particle:
-	var node: MeshInstance3D
-	var material: StandardMaterial3D
+	var index := 0
+	var active := false
+	var position := Vector3.ZERO
+	var rotation := Vector3.ZERO
 	var velocity := Vector3.ZERO
 	var age := 0.0
 	var life := 0.0
@@ -32,36 +34,71 @@ var _debris: Array[Particle] = []
 var _wrecks: Array[Wreck] = []
 var _smoke_cursor := 0
 var _debris_cursor := 0
+var _smoke_mm: MultiMesh
+var _debris_mm: MultiMesh
 var _ray := PhysicsRayQueryParameters3D.new()
 static var _smoke_texture: ImageTexture
+static var _smoke_quad: QuadMesh
+static var _debris_box: BoxMesh
+static var _smoke_material: StandardMaterial3D
+static var _debris_material: StandardMaterial3D
 
 func _ready() -> void:
 	name = "DroneCombatEffects"
 	add_to_group("drone_combat_effects")
 	_ray.collision_mask = 1
 	set_physics_process(false)
-	var quad := QuadMesh.new()
-	var fragment := BoxMesh.new()
-	fragment.size = Vector3(0.036, 0.023, 0.075)
+	_ensure_shared_resources()
+	_smoke_mm = _create_batch("SmokeBatch", SMOKE_LIMIT, _smoke_quad, _smoke_material)
+	_debris_mm = _create_batch("DebrisBatch", DEBRIS_LIMIT, _debris_box, _debris_material)
 	for index in SMOKE_LIMIT:
-		_smoke.append(_make_particle(quad, true))
+		_smoke.append(_make_particle(index))
 	for index in DEBRIS_LIMIT:
-		_debris.append(_make_particle(fragment, false))
+		_debris.append(_make_particle(index))
 
-func _make_particle(mesh: Mesh, is_smoke: bool) -> Particle:
+static func _ensure_shared_resources() -> void:
+	if _smoke_quad == null:
+		_smoke_quad = QuadMesh.new()
+	if _debris_box == null:
+		_debris_box = BoxMesh.new()
+		_debris_box.size = Vector3(0.036, 0.023, 0.075)
+	if _smoke_material == null:
+		_smoke_material = StandardMaterial3D.new()
+		_smoke_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_smoke_material.vertex_color_use_as_albedo = true
+		_smoke_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_smoke_material.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		_smoke_material.billboard_keep_scale = true
+		_smoke_material.albedo_texture = _get_smoke_texture()
+	if _debris_material == null:
+		_debris_material = StandardMaterial3D.new()
+		_debris_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_debris_material.vertex_color_use_as_albedo = true
+
+func _create_batch(batch_name: String, count: int, mesh: Mesh, material: Material) -> MultiMesh:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = count
+	mm.visible_instance_count = 0
+	var zero_xf := Transform3D(Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO), Vector3.ZERO)
+	for idx in count:
+		mm.set_instance_transform(idx, zero_xf)
+		mm.set_instance_color(idx, Color(0, 0, 0, 0))
+	var node := MultiMeshInstance3D.new()
+	node.name = batch_name
+	node.multimesh = mm
+	node.material_override = material
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.custom_aabb = AABB(Vector3(-300.0, -50.0, -300.0), Vector3(600.0, 260.0, 600.0))
+	node.ignore_occlusion_culling = true
+	add_child(node)
+	return mm
+
+func _make_particle(idx: int) -> Particle:
 	var particle := Particle.new()
-	particle.node = MeshInstance3D.new()
-	particle.node.mesh = mesh
-	particle.node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	particle.node.hide()
-	particle.material = StandardMaterial3D.new()
-	particle.material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	if is_smoke:
-		particle.material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		particle.material.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-		particle.material.albedo_texture = _get_smoke_texture()
-	particle.node.material_override = particle.material
-	add_child(particle.node)
+	particle.index = idx
 	return particle
 
 static func _get_smoke_texture() -> ImageTexture:
@@ -123,8 +160,7 @@ func deflect_sparks(position: Vector3, normal: Vector3) -> void:
 		var debris := _debris[_debris_cursor]
 		_debris_cursor = (_debris_cursor + 1) % _debris.size()
 		var spark := Color(1.0, randf_range(0.85, 1.0), 0.35)
-		_start(debris, position + dir * 0.08, spread * randf_range(4.5, 9.5), randf_range(0.18, 0.38), randf_range(0.28, 0.52), spark)
-		debris.node.rotation = spread * TAU
+		_start(_debris_mm, debris, position + dir * 0.08, spread * randf_range(4.5, 9.5), randf_range(0.18, 0.38), randf_range(0.28, 0.52), spark, spread * TAU)
 	set_physics_process(true)
 
 func emit_critical_hull_smoke(position: Vector3, velocity: Vector3) -> void:
@@ -135,7 +171,7 @@ func emit_critical_hull_smoke(position: Vector3, velocity: Vector3) -> void:
 		var ember := _debris[_debris_cursor]
 		_debris_cursor = (_debris_cursor + 1) % _debris.size()
 		var ember_dir := Vector3(randf_range(-0.3, 0.3), randf_range(0.8, 1.5), randf_range(-0.3, 0.3))
-		_start(ember, position, ember_dir + velocity * 0.1, randf_range(0.2, 0.4), randf_range(0.25, 0.45), Color(1.0, 0.55, 0.15))
+		_start(_debris_mm, ember, position, ember_dir + velocity * 0.1, randf_range(0.2, 0.4), randf_range(0.25, 0.45), Color(1.0, 0.55, 0.15), Vector3.ZERO)
 	set_physics_process(true)
 
 func deploy_flares(origin: Vector3, rear_dir: Vector3, count: int = 4) -> void:
@@ -194,25 +230,30 @@ func _burst(position: Vector3, drift: Vector3, ground_impact: bool) -> void:
 		var debris := _debris[_debris_cursor]
 		_debris_cursor = (_debris_cursor + 1) % _debris.size()
 		var ember := Color(1.0, randf_range(0.45, 0.82), 0.16)
-		_start(debris, position + direction * 0.17, direction * randf_range(1.8, 5.5) + drift,
-			randf_range(0.36, 0.88), randf_range(0.54, 1.3), ember)
-		debris.node.rotation = direction * TAU
+		_start(_debris_mm, debris, position + direction * 0.17, direction * randf_range(1.8, 5.5) + drift,
+			randf_range(0.36, 0.88), randf_range(0.54, 1.3), ember, direction * TAU)
 
 func _emit_smoke(position: Vector3, velocity: Vector3, life: float, width: float, tint: Color) -> void:
 	var smoke := _smoke[_smoke_cursor]
 	_smoke_cursor = (_smoke_cursor + 1) % _smoke.size()
-	_start(smoke, position, velocity, life, width, tint)
+	_start(_smoke_mm, smoke, position, velocity, life, width, tint, Vector3.ZERO)
 
-func _start(particle: Particle, position: Vector3, velocity: Vector3, life: float, width: float, tint: Color) -> void:
+func _start(mm: MultiMesh, particle: Particle, position: Vector3, velocity: Vector3, life: float, width: float, tint: Color, initial_rot: Vector3) -> void:
+	particle.active = true
 	particle.age = 0.0
 	particle.life = life
 	particle.width = width
+	particle.position = position
+	particle.rotation = initial_rot
 	particle.velocity = velocity
 	particle.tint = tint
-	particle.node.global_position = position
-	particle.node.scale = Vector3.ONE * width
-	particle.material.albedo_color = tint
-	particle.node.show()
+	if mm != null:
+		var scale := width * (0.68 if mm == _smoke_mm else 1.0)
+		var basis := (Basis.IDENTITY if mm == _smoke_mm else Basis.from_euler(initial_rot)).scaled(Vector3.ONE * scale)
+		mm.set_instance_transform(particle.index, Transform3D(basis, position))
+		mm.set_instance_color(particle.index, tint)
+		if particle.index + 1 > mm.visible_instance_count:
+			mm.visible_instance_count = particle.index + 1
 
 func _physics_process(delta: float) -> void:
 	for index in range(_wrecks.size() - 1, -1, -1):
@@ -223,8 +264,8 @@ func _physics_process(delta: float) -> void:
 			_wrecks.remove_at(index)
 			continue
 		_advance_wreck(wreck, delta)
-	var active := _advance_particles(_smoke, delta, true)
-	active = _advance_particles(_debris, delta, false) or active
+	var active := _advance_particles(_smoke_mm, _smoke, delta, true)
+	active = _advance_particles(_debris_mm, _debris, delta, false) or active
 	if _wrecks.is_empty() and not active: set_physics_process(false)
 
 func _advance_wreck(wreck: Wreck, delta: float) -> void:
@@ -256,7 +297,7 @@ func _advance_wreck(wreck: Wreck, delta: float) -> void:
 		_emit_smoke(pop_pos, pop_dir * 1.5, randf_range(0.5, 0.9), randf_range(0.35, 0.65), Color(1.0, 0.5, 0.15, 0.95))
 		var ember := _debris[_debris_cursor]
 		_debris_cursor = (_debris_cursor + 1) % _debris.size()
-		_start(ember, pop_pos, pop_dir * randf_range(3.0, 6.5), randf_range(0.2, 0.4), randf_range(0.25, 0.5), Color(1.0, 0.85, 0.25))
+		_start(_debris_mm, ember, pop_pos, pop_dir * randf_range(3.0, 6.5), randf_range(0.2, 0.4), randf_range(0.25, 0.5), Color(1.0, 0.85, 0.25), Vector3.ZERO)
 		Audio.cookoff_pop(-4.0)
 	if wreck.grounded:
 		model.rotation.x = lerp_angle(model.rotation.x, -0.24, delta * 5.0)
@@ -284,25 +325,33 @@ func _ground_clearance(wreck: Wreck) -> float:
 		lowest = minf(lowest, bounds.position.y)
 	return clampf(-lowest + 0.015, 0.10, 0.56)
 
-func _advance_particles(pool: Array[Particle], delta: float, is_smoke: bool) -> bool:
-	var active := false
+func _advance_particles(mm: MultiMesh, pool: Array[Particle], delta: float, is_smoke: bool) -> bool:
+	var max_visible := 0
+	var zero_xf := Transform3D(Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO), Vector3.ZERO)
 	for particle in pool:
-		if not particle.node.visible: continue
+		if not particle.active: continue
 		particle.age += delta
 		if particle.age >= particle.life:
-			particle.node.hide()
+			particle.active = false
+			mm.set_instance_transform(particle.index, zero_xf)
+			mm.set_instance_color(particle.index, Color(0, 0, 0, 0))
 			continue
-		active = true
+		if particle.index + 1 > max_visible:
+			max_visible = particle.index + 1
 		var progress := particle.age / particle.life
-		particle.node.global_position += particle.velocity * delta
+		particle.position += particle.velocity * delta
 		if is_smoke:
-			particle.node.scale = Vector3.ONE * particle.width * (0.68 + 1.52 * progress)
+			var s := particle.width * (0.68 + 1.52 * progress)
 			var tint := particle.tint
 			tint.a *= (1.0 - smoothstep(0.1, 1.0, progress))
-			particle.material.albedo_color = tint
+			mm.set_instance_transform(particle.index, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * s), particle.position))
+			mm.set_instance_color(particle.index, tint)
 		else:
 			particle.velocity.y -= 8.0 * delta
-			particle.node.rotation += Vector3(5.0, 7.0, 4.0) * delta
-			particle.node.scale = Vector3.ONE * particle.width * (1.0 - 0.7 * progress)
-			particle.material.albedo_color = particle.tint.lerp(Color("343031"), progress)
-	return active
+			particle.rotation += Vector3(5.0, 7.0, 4.0) * delta
+			var s := particle.width * (1.0 - 0.7 * progress)
+			var basis := Basis.from_euler(particle.rotation).scaled(Vector3.ONE * s)
+			mm.set_instance_transform(particle.index, Transform3D(basis, particle.position))
+			mm.set_instance_color(particle.index, particle.tint.lerp(Color("343031"), progress))
+	mm.visible_instance_count = max_visible
+	return max_visible > 0

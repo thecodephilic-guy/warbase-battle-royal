@@ -1,0 +1,293 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-11",
+  "platforms": ["macos", "windows", "web", "server"],
+  "sources": [
+    {
+      "id": "reddit-godot-1hljtmw",
+      "title": "r/godot: What are no-brainer tips to optimize a game?",
+      "url": "https://www.reddit.com/r/godot/comments/1hljtmw/what_are_no_brainer_tips_to_optimize_a_game/",
+      "harvested_at": "2026-12-06"
+    },
+    {
+      "id": "reddit-godot-3d-web-mobile",
+      "title": "r/godot 3D & WebGL/Mobile optimization discussions (Compatibility renderer, MultiMesh, resolution scaling, physics staggering)",
+      "url": "https://www.reddit.com/r/godot/",
+      "harvested_at": "2026-12-11"
+    },
+    {
+      "id": "godot4-docs-perf",
+      "title": "Godot 4 Official Docs: 3D Optimization, Occlusion Culling, Shader Compilation, MultiMeshInstance3D, Physics Interpolation",
+      "url": "https://docs.godotengine.org/en/stable/tutorials/performance/",
+      "harvested_at": "2026-12-11"
+    },
+    {
+      "id": "crazygames-qa",
+      "title": "CrazyGames HTML5/WebGL Technical Guidelines (<=50MB initial download, SDK v3 lifecycle, mute/pause on ads)",
+      "url": "https://docs.crazygames.com/requirements/technical/",
+      "harvested_at": "2026-12-07"
+    },
+    {
+      "id": "warbase-mac-optimize",
+      "title": "WarBase Apple M4 Metal 4.0 & Native Optimization Benchmarks",
+      "url": "MAC_OPTIMIZE.md",
+      "harvested_at": "2026-12-06"
+    },
+    {
+      "id": "gamedev-cross-engine",
+      "title": "r/gamedev, GameDev.net & WebGameDev 3D Browser FPS Optimization Consensus (Draw Calls, Shadow Casters, Overdraw, Zero-GC Loops)",
+      "url": "https://www.reddit.com/r/gamedev/",
+      "harvested_at": "2026-12-11"
+    },
+    {
+      "id": "godot-forums-3d",
+      "title": "Godot Forums (forum.godotengine.org): 3D Batching, Audio Polyphony, Alpha Scissor & Texture VRAM Compression",
+      "url": "https://forum.godotengine.org/",
+      "harvested_at": "2026-12-11"
+    }
+  ],
+  "rules": [
+    {
+      "id": "PERF-CFG-001",
+      "title": "macOS uses Apple Silicon TBDR Mobile renderer",
+      "platforms": ["macos"],
+      "severity": "error",
+      "source_id": "warbase-mac-optimize",
+      "rationale": "Single-pass TBDR pipeline keeps tiles in Apple Silicon on-chip memory, cutting VRAM 39-51% vs Forward+.",
+      "remediation": "Set renderer/rendering_method.macos=\"mobile\" in project.godot."
+    },
+    {
+      "id": "PERF-CFG-002",
+      "title": "Web export avoids SharedArrayBuffer COOP/COEP thread blockers",
+      "platforms": ["web"],
+      "severity": "error",
+      "source_id": "crazygames-qa",
+      "rationale": "Embedded portals and iframes often fail COOP/COEP isolation; single-threaded WebGL avoids boot failures.",
+      "remediation": "Keep variant/thread_support=false in Web preset and Compatibility renderer enabled."
+    },
+    {
+      "id": "PERF-CFG-003",
+      "title": "Hardware occlusion culling enabled globally",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "godot4-docs-perf",
+      "rationale": "Prevents hidden meshes behind containers and walls from entering vertex/fragment shaders.",
+      "remediation": "Enable rendering/occlusion_culling/use_occlusion_culling=true in project.godot."
+    },
+    {
+      "id": "PERF-CFG-004",
+      "title": "Native FPS cap protects laptops and thermals",
+      "platforms": ["macos", "windows"],
+      "severity": "warn",
+      "source_id": "reddit-godot-1hljtmw",
+      "rationale": "Uncapped menu/gameplay FPS wastes battery and triggers thermal throttling on laptops.",
+      "remediation": "Set application/run/max_fps to a bounded positive cap (60/120) and keep web uncapped (0 -> RAF)."
+    },
+    {
+      "id": "PERF-CPU-001",
+      "title": "No scene-tree search (find_child/find_children) inside frame loops",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "reddit-godot-3d-web-mobile",
+      "rationale": "Recursive tree traversal in _process/_physics_process stalls CPU and scales poorly with entity count.",
+      "remediation": "Cache node references in _ready() or on spawn."
+    },
+    {
+      "id": "PERF-CPU-002",
+      "title": "No synchronous load() inside frame loops",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "godot4-docs-perf",
+      "rationale": "Synchronous ResourceLoader.load inside _process/_physics_process causes main-thread I/O and shader hitching.",
+      "remediation": "Use preload() at file scope or ResourceLoader.load_threaded_request()."
+    },
+    {
+      "id": "PERF-CPU-003",
+      "title": "Avoid deep .duplicate(true) or .new() scene allocations in frame loops",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "warn",
+      "source_id": "reddit-godot-3d-web-mobile",
+      "rationale": "Per-frame heap allocations trigger GC/refcount churn on WebAssembly and CPU spikes on mobile/desktop.",
+      "remediation": "Reuse preallocated dictionaries/arrays or object pools outside _process/_physics_process."
+    },
+    {
+      "id": "PERF-CPU-004",
+      "title": "Gate per-frame queue_redraw() calls behind dirty checks or rate limiters",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "warn",
+      "source_id": "warbase-mac-optimize",
+      "rationale": "Unconditional queue_redraw() inside _process forces redundant 2D canvas batching and text shaping every frame.",
+      "remediation": "Only call queue_redraw() when tracked values change or on a fixed sub-rate timer."
+    },
+    {
+      "id": "PERF-CPU-005",
+      "title": "Cache node and group lookups outside _process/_physics_process hot loops",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "godot4-docs-perf",
+      "rationale": "Repeated get_node_or_null/get_first_node_in_group/RegEx.new inside 60 Hz frame or physics ticks adds wasted scene-tree and allocation overhead.",
+      "remediation": "Cache node references in _ready() or guard one-time lookup behind is_instance_valid()."
+    },
+    {
+      "id": "PERF-PHY-001",
+      "title": "Restrict ConcavePolygonShape3D (trimesh) strictly to static level geometry",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "godot4-docs-perf",
+      "rationale": "Concave trimesh collision on dynamic or moving objects causes expensive triangle-by-triangle physics checks every tick.",
+      "remediation": "Use ConcavePolygonShape3D only in static MapBuilder terrain/structures; use primitive shapes on characters/vehicles/grenades."
+    },
+    {
+      "id": "PERF-GPU-001",
+      "title": "Full-screen hint_screen_texture shaders gated to ultra quality",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "warbase-mac-optimize",
+      "rationale": "hint_screen_texture forces a full-resolution offscreen render copy and breaks TBDR tile residency.",
+      "remediation": "Ensure post-process screen-reading shaders stay gated behind GraphicsQuality == ultra."
+    },
+    {
+      "id": "PERF-GPU-002",
+      "title": "Preserve backface culling (do not force CULL_DISABLED globally)",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "warbase-mac-optimize",
+      "rationale": "Global CULL_DISABLED doubles fragment overdraw and defeats hardware backface culling.",
+      "remediation": "Keep BaseMaterial3D.CULL_BACK for solid meshes; preserve doubleSided only where authored."
+    },
+    {
+      "id": "PERF-GPU-003",
+      "title": "Forward+-only environment effects (SSIL/SSR/SDFGI/VolumetricFog) gated to desktop ultra",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "reddit-godot-3d-web-mobile",
+      "rationale": "Unconditional raymarched GI/SSR/volumetrics destroy frame budgets on Web Compatibility, Mobile, and integrated Windows GPUs.",
+      "remediation": "Gate SSIL, SSR, SDFGI, and volumetric fog to desktop + forward_plus + ultra quality."
+    },
+    {
+      "id": "PERF-GPU-004",
+      "title": "Native 3D render scaling uses MetalFX (macOS) / FSR (Windows) pixel budgets",
+      "platforms": ["macos", "windows"],
+      "severity": "error",
+      "source_id": "reddit-godot-3d-web-mobile",
+      "rationale": "HiDPI 4K/5K displays multiply fragment shading cost 4x; scaling 3D to a pixel budget keeps 60 FPS with crisp UI.",
+      "remediation": "Ensure Main.native_render_policy() preserves METALFX_SPATIAL on macOS and FSR on Windows."
+    },
+    {
+      "id": "PERF-WEB-001",
+      "title": "CrazyGames Web bundle stays under initial download transfer budget (<= 45 MB Brotli)",
+      "platforms": ["web"],
+      "severity": "error",
+      "source_id": "crazygames-qa",
+      "rationale": "CrazyGames enforces <= 50 MB initial download before gameplayStart(); large packs fail submission and increase bounce.",
+      "remediation": "Lazy-load heavy maps via optional-maps.json and strip unused data/scenes from Web export filters."
+    },
+    {
+      "id": "PERF-AST-001",
+      "title": "No large uncompressed WAV audio or retired map assets in client repo",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "warn",
+      "source_id": "reddit-godot-1hljtmw",
+      "rationale": "Uncompressed WAVs and orphaned map assets inflate .pck size and initial Web download.",
+      "remediation": "Use procedural audio / Ogg Vorbis and strip retired map assets."
+    },
+    {
+      "id": "PERF-GPU-005",
+      "title": "Batch combat particles via MultiMeshInstance3D and keep prop distance culling",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "reddit-godot-3d-web-mobile",
+      "rationale": "Instancing smoke/debris with MultiMeshInstance3D collapses 136 draw calls and material objects to 2 batched draw calls.",
+      "remediation": "Keep DroneCombatEffects batched with MultiMeshInstance3D and maintain MapBuilder visibility_range_end culling."
+    },
+    {
+      "id": "PERF-WEB-002",
+      "title": "Pre-warm shaders and share cached weapon materials to eliminate WebGL stutter",
+      "platforms": ["web", "macos", "windows"],
+      "severity": "error",
+      "source_id": "godot4-docs-perf",
+      "rationale": "WebGL Compatibility lacks ubershaders; pre-warming weapon/drone shaders and caching static materials stops first-shot freezes.",
+      "remediation": "Keep WeaponSystem.prewarm_web_shaders(), static _flash_shader caching, and DroneVisualResources.prewarm()."
+    },
+    {
+      "id": "PERF-GPU-006",
+      "title": "Disable shadows on projectiles/particles/FX and keep directional CSM splits bounded",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "gamedev-cross-engine",
+      "rationale": "Shadow maps multiply vertex/draw work 2-4x; tiny FX, tracers, decals, and small props must disable cast_shadow while keeping <= 2 splits on default presets.",
+      "remediation": "Keep SHADOW_CASTING_SETTING_OFF on WeaponSystem/DroneCombatEffects FX and 2-split CSM defaults in MapBuilder."
+    },
+    {
+      "id": "PERF-GPU-007",
+      "title": "Cull off-screen remote drone animations and ground surface updates by camera frustum",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "reddit-godot-3d-web-mobile",
+      "rationale": "Updating tread MultiMeshes, wheel spins, and cosmetic ground raycasts for enemies behind the camera wastes CPU and GPU uploads.",
+      "remediation": "Keep is_position_in_frustum off-screen culling in RemotePlayer while maintaining instant pop-in recovery on turn."
+    },
+    {
+      "id": "PERF-AUD-001",
+      "title": "Cap audio voice pools and 3D emitter distance attenuation",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "error",
+      "source_id": "godot-forums-3d",
+      "rationale": "Uncapped concurrent weapon/engine audio streams saturate CPU mixing and glitch WebAudio during sustained 64-player firefights.",
+      "remediation": "Keep AudioManager.POOL_SIZE bounded (<= 32) and keep max_distance set on RemotePlayer 3D audio."
+    },
+    {
+      "id": "PERF-AST-002",
+      "title": "Guard against oversized raw 8K textures inflating VRAM and .pck size",
+      "platforms": ["macos", "windows", "web"],
+      "severity": "warn",
+      "source_id": "godot-forums-3d",
+      "rationale": "Raw source textures above 20 MB spike VRAM bandwidth on integrated GPUs and WebGL devices.",
+      "remediation": "Downscale or WebP/VRAM-compress textures exceeding 20 MB."
+    },
+    {
+      "id": "PERF-SRV-001",
+      "title": "No synchronous disk I/O inside BattleRoom simulation or message handlers",
+      "platforms": ["server"],
+      "severity": "error",
+      "source_id": "warbase-mac-optimize",
+      "rationale": "Sync file reads in 60 Hz simulation ticks block the Node event loop for all rooms in the process.",
+      "remediation": "Preload geometry and lookup tables outside tick/message handlers."
+    },
+    {
+      "id": "PERF-SRV-002",
+      "title": "Retain server spatial relevance and StateView interest management",
+      "platforms": ["server"],
+      "severity": "error",
+      "source_id": "gamedev-cross-engine",
+      "rationale": "Broadcasting full state and events to all 64 clients unconditionally causes O(N^2) serialization CPU and WAN bandwidth.",
+      "remediation": "Keep broadcastSpatial and StateView visibility filtering active in BattleRoom."
+    }
+  ],
+  "feedback_history": [
+    {
+      "date": "2026-12-06",
+      "source": "https://www.reddit.com/r/godot/comments/1hljtmw/what_are_no_brainer_tips_to_optimize_a_game/",
+      "summary": "Community consensus: use GPU occlusion/culling, shadow & dynamic light limits, avoid per-frame allocations/UI redraws, apply 3D render scaling on HiDPI screens, cap menu idle FPS.",
+      "mapped_rules": ["PERF-CFG-003", "PERF-CFG-004", "PERF-CPU-003", "PERF-CPU-004", "PERF-GPU-004"]
+    },
+    {
+      "date": "2026-12-11",
+      "source": "r/godot WebGL / Mobile / Windows threads + Godot 4 Docs",
+      "summary": "Community emphasis on Compatibility renderer for WebGL, shader pre-warm vs ubershaders, avoiding tree searches/Area3D spam in _process, and MultiMesh instancing for repetitive props.",
+      "mapped_rules": ["PERF-CFG-002", "PERF-CPU-001", "PERF-CPU-002", "PERF-GPU-003", "PERF-GPU-005", "PERF-WEB-001", "PERF-WEB-002"]
+    },
+    {
+      "date": "2026-12-11",
+      "source": "r/godot FPS shooter optimization (particles, decals, shader stutter, pooling)",
+      "summary": "Automated feedback loop run promoted MultiMesh particle batching (collapsing 136 DroneCombatEffects nodes/materials into 2 draw calls) and WebGL WeaponSystem shader prewarm + static material reuse.",
+      "mapped_rules": ["PERF-GPU-005", "PERF-WEB-002"]
+    },
+    {
+      "date": "2026-12-11",
+      "source": "Multi-forum Godot 4 / Gamedev physics, frustum-culling & GDScript hot-loop consensus",
+      "summary": "Cycle 3 eliminated all uncached 60 Hz node/group lookups across Player, Grenade, and DroneMissile (PERF-CPU-005), added off-screen frustum culling for remote drone cosmetic animation/ground rays (PERF-GPU-007), and locked trimesh collision strictly to static geometry (PERF-PHY-001).",
+      "mapped_rules": ["PERF-CPU-005", "PERF-GPU-007", "PERF-PHY-001"]
+    }
+  ]
+}
