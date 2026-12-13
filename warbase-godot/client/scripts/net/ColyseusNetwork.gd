@@ -960,7 +960,7 @@ func _process(delta: float) -> void:
 		if _want_connection and _drop_started_ms > 0 and Time.get_ticks_msec() - _drop_started_ms >= CLIENT_RECONNECT_GRACE_MS:
 			_fail_current_room("Colyseus reconnection timed out", room, _connection_generation, "timeout")
 		return
-	if input_handle == null: return
+	if input_handle == null or not _has_initial_state or local_reconciler == null: return
 	if Input.is_action_just_pressed("jump"):
 		_jump_pending = true
 	var steps_due: int = predictor.tick() if predictor != null else 1
@@ -977,11 +977,14 @@ func _send_input_step() -> void:
 	data.move_z = Input.get_axis("move_back", "move_forward") if enabled else 0.0
 	var main_node := get_parent()
 	var control_player = main_node.player if main_node != null and "player" in main_node and is_instance_valid(main_node.player) else null
+	if control_player != null and control_player.airbrake_active and GameState.selected_drone_chassis == "wing" and enabled:
+		data.move_z = -1.0
 	data.move_y = DroneFlight.climb_input(GameState.selected_drone_chassis, float(data.move_z), control_player.flight_pitch if control_player else -_desired_pitch) if enabled else 0.0
 	data.yaw = control_player.body_yaw if control_player else _desired_quat.get_euler().y
 	data.pitch = _desired_pitch
 	data.jump = 1.0 if _jump_pending and enabled else 0.0
-	data.sprint = 1.0 if Input.is_action_pressed("sprint") and enabled else 0.0
+	var boost_active: bool = Input.is_action_pressed("sprint") or (control_player != null and control_player.nitro_active and GameState.selected_drone_chassis == "wheels")
+	data.sprint = 1.0 if boost_active and enabled else 0.0
 	data.crouch = 1.0 if Input.is_action_pressed("crouch") and enabled else 0.0
 	var me: Dictionary = _last_normalized_state.get("players", {}).get(_username, {})
 	data.vehicle_index = float(me.get("vehicle_index", -1))

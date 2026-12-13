@@ -58,7 +58,7 @@ type Missile = {
 };
 export const DEFAULT_MAX_PENDING_MOVEMENT_INPUTS = 10;
 const envMaxPending = parseInt(process.env.WARBASE_MAX_PENDING_INPUTS ?? '', 10);
-export const MAX_PENDING_MOVEMENT_INPUTS = Number.isFinite(envMaxPending) && envMaxPending >= 1 && envMaxPending <= 16 ? envMaxPending : DEFAULT_MAX_PENDING_MOVEMENT_INPUTS;
+export const MAX_PENDING_MOVEMENT_INPUTS = Number.isFinite(envMaxPending) && envMaxPending >= 1 && envMaxPending <= 32 ? envMaxPending : DEFAULT_MAX_PENDING_MOVEMENT_INPUTS;
 const EMPTY_INPUT_JITTER_GRACE_TICKS = 8;
 const MAX_JITTER_CATCHUP_TICKS = 6;
 
@@ -352,7 +352,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
           continue;
         }
         internal.emptyInputStreak = 0;
-        const stepsToRun = (internal.jitterStepDebt > 0 && inputChannel.size > 0 && !p.is_dead && !p.driving_vehicle) ? 2 : 1;
+        const stepsToRun = (inputChannel.size > 0 && !p.is_dead && !p.driving_vehicle && (internal.jitterStepDebt > 0 || inputChannel.size >= 4)) ? 2 : 1;
         for (let stepIdx = 0; stepIdx < stepsToRun; stepIdx++) {
           const input = stepIdx === 0 ? firstInput : inputChannel.next();
           if (!input) break;

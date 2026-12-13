@@ -1,10 +1,10 @@
 import subprocess, sys, time, json, urllib.request, urllib.error
 
 D = ['docker', 'exec', 'portainer_docker_1', 'docker', '-H', 'unix:///data/docker.sock']
-IMAGE = 'warbase-colyseus:release-20261213'
+IMAGE = 'warbase-colyseus:release-20261213-flight'
 CONTAINER_NAME = 'warbase-colyseus-candidate'
-BACKUP_NAME = 'warbase-colyseus-backup-pre-20261213'
-STAGE_NAME = 'warbase-colyseus-stage-20261213'
+BACKUP_NAME = 'warbase-colyseus-backup-pre-20261213-flight'
+STAGE_NAME = 'warbase-colyseus-stage-20261213-flight'
 
 def check_docker_access():
     res = subprocess.run(D + ['info'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -119,6 +119,7 @@ def promote():
             '-e', 'PORT=8081',
             '-e', 'NODE_ENV=production',
             '-e', 'STATIC_DIR=/app/static',
+            '-e', 'WARBASE_MAX_PENDING_INPUTS=24',
             '-e', 'ENABLE_PRIVATE_ADMIN=1',
             '-e', 'ENABLE_PRIVATE_MONITOR=1',
             '-e', 'ADMIN_SESSION_SECRET_FILE=/run/secrets/admin/session',

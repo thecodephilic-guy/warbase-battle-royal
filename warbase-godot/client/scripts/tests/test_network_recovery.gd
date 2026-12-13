@@ -89,9 +89,20 @@ func run() -> void:
 	net_probe.room = fake_room
 	net_probe._want_connection = true
 	net_probe.connected = true
+	var fake_input := {"sent": 0}
+	net_probe._has_initial_state = false
+	net_probe.local_reconciler = null
+	net_probe.input_handle = fake_input
+	net_probe._process(1.0 / 60.0)
+	check(net_probe._last_steps_due == 0, "pre-initial-state frames do not flood input ticks before reconciler setup")
+	var wing_flight: GDScript = load("res://scripts/drones/DroneFlight.gd")
+	var wing_cruise: Dictionary = wing_flight.step(Vector3(0, 40, 0), Vector3(0, 0, -14), {"move_x": 0.0, "move_y": 0.0, "move_z": 1.0, "yaw": 0.0, "sprint": 1.0, "mobility_mode": "wing"}, 1.0 / 60.0)
+	var wing_brake: Dictionary = wing_flight.step(Vector3(0, 40, 0), Vector3(0, 0, -14), {"move_x": 0.0, "move_y": 0.0, "move_z": -1.0, "yaw": 0.0, "sprint": 0.0, "mobility_mode": "wing"}, 1.0 / 60.0)
+	check((wing_brake["velocity"] as Vector3).length() < (wing_cruise["velocity"] as Vector3).length(), "fixed-wing airbrake input (move_z=-1) decelerates consistently with server prediction")
 	net_probe.hit_confirmed.connect(func(kind: String, amount: int) -> void: confirmed_hits.append([kind, amount]))
 	net_probe._on_message("hit_confirmed", {"type": "headshot", "damage": 42}, fake_room, net_probe._connection_generation)
 	check(confirmed_hits.size() == 1 and confirmed_hits[0] == ["headshot", 42], "hit confirmation events propagate to HUD and audio")
+	net_probe.input_handle = null
 	net_probe.room = null
 	fake_room.free()
 	net_probe.free()

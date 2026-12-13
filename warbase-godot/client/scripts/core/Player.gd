@@ -250,11 +250,12 @@ func _physics_process(delta: float) -> void:
 		if ability_active_timer <= 0.0:
 			nitro_active = false
 			airbrake_active = false
-	if nitro_active:
-		var fwd := Vector3(-sin(body_yaw), 0, -cos(body_yaw))
-		velocity += fwd * (22.0 * delta)
-	elif airbrake_active:
-		velocity = velocity.move_toward(Vector3.ZERO, 38.0 * delta)
+	if not colyseus_authoritative_sim:
+		if nitro_active:
+			var fwd := Vector3(-sin(body_yaw), 0, -cos(body_yaw))
+			velocity += fwd * (22.0 * delta)
+		elif airbrake_active:
+			velocity = velocity.move_toward(Vector3.ZERO, 38.0 * delta)
 	if health > 0.0 and health <= max_health * 0.25 and not is_dead:
 		_hull_critical_timer += delta
 		if _hull_critical_timer >= 0.20:
@@ -503,7 +504,8 @@ func _deploy_nitro_boost() -> void:
 	nitro_active = true
 	ability_active_timer = 2.8
 	var forward := Vector3(-sin(body_yaw), 0, -cos(body_yaw))
-	velocity += forward * 6.5
+	if not colyseus_authoritative_sim:
+		velocity += forward * 6.5
 	var effects = get_tree().get_first_node_in_group("drone_combat_effects")
 	if effects and effects.has_method("deploy_nitro_burst"):
 		effects.call("deploy_nitro_burst", global_position - forward * 0.4, -forward)
@@ -528,7 +530,8 @@ func _deploy_airbrake() -> void:
 	Audio.ability_activate("airbrake")
 	airbrake_active = true
 	ability_active_timer = 0.8
-	velocity *= 0.40
+	if not colyseus_authoritative_sim:
+		velocity *= 0.40
 	var effects = get_tree().get_first_node_in_group("drone_combat_effects")
 	if effects and effects.has_method("deploy_nitro_burst"):
 		var rear := Vector3(sin(body_yaw), 0, cos(body_yaw))

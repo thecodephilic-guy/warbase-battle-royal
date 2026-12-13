@@ -769,6 +769,47 @@ test('BattleRoom admission, combat authority, ammo and lifecycle', async (t) => 
     await client.leave();
   });
 
+  await t.test('WAN jitter bursts drain fixed-wing flight smoothly without discarding inputs', async () => {
+    const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-public' });
+    const client = await testing.connectTo(room, { username: 'jitter-wing', room: 'industrial-public' });
+    const player = room.state.players.get('jitter-wing')!;
+    player.x = 0; player.y = 40; player.z = 0;
+    player.vx = 0; player.vy = 0; player.vz = -11;
+    player.yaw = 0;
+    player.mobility_mode = 'wing';
+
+    const input = client.input<any>();
+    input.data.move_x = 0;
+    input.data.move_z = 1;
+    input.data.move_y = 0.5;
+    input.data.yaw = 0;
+    input.data.sprint = 1;
+    input.data.mobility_index = 4; // 'wing'
+
+    let lastSeq = input.send();
+    await waitFor(() => player.ack_input_sequence >= lastSeq);
+
+    const ops = (room as any).operations;
+    const discardsBefore = ops.discardedStaleInputs;
+    const recoveryBefore = ops.backlogRecoveryEvents;
+    const startZ = player.z;
+
+    // Deliver 4 bursts of 8 wing inputs spaced by 110ms (tests multi-input queue drain)
+    for (let burst = 0; burst < 4; burst++) {
+      await new Promise((resolve) => setTimeout(resolve, 110));
+      for (let i = 0; i < 8; i++) {
+        lastSeq = input.send();
+      }
+    }
+    await waitFor(() => player.ack_input_sequence >= lastSeq);
+
+    assert.equal(ops.discardedStaleInputs, discardsBefore, 'normal WAN bursts drain without dropping wing inputs');
+    assert.equal(ops.backlogRecoveryEvents, recoveryBefore, 'normal WAN bursts do not trigger backlog wipe');
+    assert.ok(player.z < startZ - 6.0, `expected smooth continuous wing travel along -Z, got delta=${startZ - player.z}`);
+    assert.ok(player.vz < -10.0, `expected maintained high forward speed, got vz=${player.vz}`);
+    await client.leave();
+  });
+
   await t.test('missile threat warnings emit immediately, throttle to 10 Hz, and isolate multiple independent missiles', async () => {
     const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-public' });
     const target = await testing.connectTo(room, { username: 'human-target', room: 'industrial-public' });
