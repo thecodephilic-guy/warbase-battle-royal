@@ -20,6 +20,7 @@ import { incrementProcessOperation, newRoomOperationsMetrics, recordPhaseTiming,
 import { awardConquestKill, createConquestState, stepConquest, type ConquestState } from './conquest-simulation.js';
 import { getConfiguredBattleAdmission } from './admission.js';
 import { DynamicSpatialIndex } from './dynamic-spatial-index.js';
+import { CHAT_RATE_LIMIT, CHAT_RATE_WINDOW_MS, normalizeChatChannel, pushChatHistory, sanitizeChatText, visibleChatHistoryForPlayer, type ChatMessageEntry } from './chat.js';
 
 class MoveInput extends Schema {
   move_x = 0; move_y = 0; move_z = 0; yaw = 0; pitch = 0; jump = 0; sprint = 0; crouch = 0; mobility_index = -1;
@@ -201,6 +202,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
   private readonly simulationPlayers = new Map<string, PlayerState & BotPlayer & VehiclePlayer>();
   private readonly botTickRecords = new Map<string, { x: number; y: number; z: number; dead: boolean; firedTick: number }>();
   private botTickSerial = 0;
+  private readonly chatHistory: ChatMessageEntry[] = [];
 
   /**
    * Matchmaker admission runs before find-or-create, so a missing/forged ticket
@@ -503,6 +505,13 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       const pos: Vec3 = [p.x, p.y, p.z];
       this.deploySmokeZone(p.username, pos);
     });
+    this.onMessage('chat', (client, raw: any) => this.handleChat(client, raw));
+    this.onMessage('chat_sync', (client) => {
+      if (!this.allowMessage(client, 'chat_sync', 2)) return;
+      const runtime = this.internal.get(client.sessionId);
+      const player = runtime ? this.state.players.get(runtime.username) : undefined;
+      if (player) this.sendChatHistory(client, player.team);
+    });
     // Vehicle controls are accepted only from the buffered defineInput timeline.
   }
 
@@ -536,6 +545,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     this.internal.set(client.sessionId, runtime);
     this.sessionByUsername.set(username, client.sessionId);
     client.send('identity', { username, map: this.metadata?.map, session_id: client.sessionId, dual_payload: true, manual_redeploy: true });
+    this.sendChatHistory(client, p.team);
     this.syncBots();
     this.presentationRefreshAt = 0;
     this.refreshPresentationViews();
@@ -594,6 +604,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     roomOperationsMetrics.delete(this.roomId);
     this.simulationPlayers.clear();
     this.botTickRecords.clear();
+    this.chatHistory.length = 0;
   }
 
   private stepHumanInput(p: PlayerState, internal: PlayerRuntime, input: MoveInput | undefined, consumedCount: number, dt: number, now: number): void {
@@ -665,6 +676,46 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
   }
 
   private rejectMessage(): void { this.operations.rejectedPayloads++; this.operations.rejectedMessages++; incrementProcessOperation('rejectedPayloads'); incrementProcessOperation('rejectedMessages'); }
+
+  private sendChatHistory(client: Client, playerTeam: string): void {
+    const messages = visibleChatHistoryForPlayer(this.chatHistory, playerTeam);
+    if (messages.length > 0) client.send('chat_history', { messages });
+  }
+
+  private handleChat(client: Client, raw: unknown): void {
+    if (!gameMessageLimiter.allow(`${this.roomId}:${client.sessionId}:chat`, CHAT_RATE_LIMIT, CHAT_RATE_WINDOW_MS)) {
+      this.operations.rateLimitedMessages++;
+      this.operations.rejectedMessages++;
+      incrementProcessOperation('rateLimitedMessages');
+      incrementProcessOperation('rejectedMessages');
+      return;
+    }
+    const runtime = this.internal.get(client.sessionId);
+    const sender = runtime ? this.state.players.get(runtime.username) : undefined;
+    if (!sender) return;
+    if (typeof raw !== 'object' || raw === null) { this.rejectMessage(); return; }
+    const payload = raw as { text?: unknown; channel?: unknown };
+    const text = sanitizeChatText(payload.text);
+    if (!text) { this.rejectMessage(); return; }
+    const channel = normalizeChatChannel(payload.channel, this.state.room_mode, sender.team);
+    const entry: ChatMessageEntry = {
+      sender: sender.username,
+      team: sender.team,
+      channel,
+      text,
+      ts: Date.now(),
+    };
+    pushChatHistory(this.chatHistory, entry);
+    if (channel === 'TEAM') {
+      for (const peer of this.clients) {
+        const peerName = this.internal.get(peer.sessionId)?.username;
+        const peerPlayer = peerName ? this.state.players.get(peerName) : undefined;
+        if (peerPlayer && peerPlayer.team === sender.team) peer.send('chat', entry);
+      }
+      return;
+    }
+    this.broadcast('chat', entry);
+  }
 
   private grenadeRequestId(raw: unknown): number {
     const value = Number(raw);

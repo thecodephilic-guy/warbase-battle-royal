@@ -539,6 +539,8 @@ func _deploy_airbrake() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if is_dead or is_driving: return
+	var scene := get_tree().current_scene if is_inside_tree() else null
+	if scene != null and "hud" in scene and is_instance_valid(scene.hud) and scene.hud.has_method("is_chat_open") and scene.hud.is_chat_open(): return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_F or event.physical_keycode == KEY_F:
 			activate_ability()

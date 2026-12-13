@@ -10,6 +10,8 @@ signal deploy_pressed
 signal resume_pressed
 signal quit_pressed
 signal scoreboard_closed
+signal chat_submitted(text: String, channel: String)
+signal chat_closed
 
 var _connection_status: Label
 var _preflight_layer: Control
@@ -214,6 +216,23 @@ var _sb_a_kills_cached := -1
 var _sb_b_kills_cached := -1
 var _sb_a_count_cached := -1
 var _sb_b_count_cached := -1
+
+const MAX_CHAT_ENTRIES := 16
+const MAX_CHAT_VISIBLE_IDLE := 5
+const MAX_CHAT_VISIBLE_OPEN := 8
+const CHAT_IDLE_FADE_MS := 8500
+var _chat_root: VBoxContainer
+var _chat_history_panel: PanelContainer
+var _chat_list: VBoxContainer
+var _chat_input_bar: PanelContainer
+var _chat_channel_btn: Button
+var _chat_input: LineEdit
+var _chat_open := false
+var _chat_channel := "ALL"
+var _chat_entries: Array[Dictionary] = []
+var _chat_idle_bg := StyleBoxEmpty.new()
+var _chat_open_bg: StyleBoxFlat
+var _chat_refresh_timer := 0.0
 
 class TacticalRadar extends Control:
 	var player_pos := Vector3.ZERO
@@ -884,13 +903,14 @@ func build() -> void:
 	killfeed_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	killfeed_box.add_theme_constant_override("separation", 6)
 	add_child(killfeed_box)
-	_controls_hint = _mk_label("WASD FLIGHT   SPACE ASCEND   CTRL DESCEND   SHIFT BOOST   M MAP   TAB BOARD   ESC MENU", 10, Color(0.8, 0.85, 0.83, 0.5))
+	_controls_hint = _mk_label("WASD FLIGHT   SPACE ASCEND   CTRL DESCEND   SHIFT BOOST   M MAP   TAB BOARD   ENTER CHAT   ESC MENU", 10, Color(0.8, 0.85, 0.83, 0.5))
 	_controls_hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_controls_hint.position = Vector2(-360, -22)
-	_controls_hint.custom_minimum_size.x = 720
+	_controls_hint.position = Vector2(-390, -22)
+	_controls_hint.custom_minimum_size.x = 780
 	_controls_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_controls_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_controls_hint)
+	_build_chat_ui()
 	_sensor_reticle = DroneSensorReticle.new()
 	_sensor_reticle.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_sensor_reticle.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1485,6 +1505,7 @@ func clear_feed() -> void:
 	_feed.clear()
 	if is_instance_valid(_radio_chatter):
 		_radio_chatter.clear_messages()
+	clear_chat()
 
 func post_radio_chatter(callsign: String, message: String, color_key: Variant = "cyan") -> void:
 	if not is_instance_valid(_radio_chatter):
@@ -1996,8 +2017,228 @@ func is_board_visible() -> bool:
 	return is_instance_valid(board_panel) and board_panel.visible
 
 func set_paused(paused: bool) -> void:
+	if paused and _chat_open:
+		close_chat()
 	pause_panel.visible = paused
 	_menu_scrim.visible = paused or board_panel.visible
+
+func _build_chat_ui() -> void:
+	_chat_open_bg = StyleBoxFlat.new()
+	_chat_open_bg.bg_color = Color(0.025, 0.04, 0.05, 0.78)
+	_chat_open_bg.border_width_left = 1
+	_chat_open_bg.border_width_right = 1
+	_chat_open_bg.border_width_top = 1
+	_chat_open_bg.border_color = Color(0.15, 0.28, 0.32, 0.45)
+	_chat_open_bg.corner_radius_top_left = 4
+	_chat_open_bg.corner_radius_top_right = 4
+	_chat_open_bg.content_margin_left = 8
+	_chat_open_bg.content_margin_right = 8
+	_chat_open_bg.content_margin_top = 6
+	_chat_open_bg.content_margin_bottom = 4
+
+	_chat_root = VBoxContainer.new()
+	_chat_root.name = "BattleChat"
+	_chat_root.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_chat_root.offset_left = 28
+	_chat_root.offset_right = 388
+	_chat_root.offset_top = -320
+	_chat_root.offset_bottom = -82
+	_chat_root.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_chat_root.alignment = BoxContainer.ALIGNMENT_END
+	_chat_root.add_theme_constant_override("separation", 0)
+	_chat_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_chat_root.z_index = 6
+	add_child(_chat_root)
+
+	_chat_history_panel = PanelContainer.new()
+	_chat_history_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_chat_history_panel.add_theme_stylebox_override("panel", _chat_idle_bg)
+	_chat_history_panel.visible = false
+	_chat_root.add_child(_chat_history_panel)
+
+	_chat_list = VBoxContainer.new()
+	_chat_list.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_chat_list.add_theme_constant_override("separation", 2)
+	_chat_history_panel.add_child(_chat_list)
+
+	_chat_input_bar = PanelContainer.new()
+	_chat_input_bar.visible = false
+	var input_bg := StyleBoxFlat.new()
+	input_bg.bg_color = Color(0.03, 0.055, 0.068, 0.92)
+	input_bg.border_width_left = 1
+	input_bg.border_width_right = 1
+	input_bg.border_width_bottom = 1
+	input_bg.border_width_top = 1
+	input_bg.border_color = Color(0.18, 0.65, 0.72, 0.65)
+	input_bg.corner_radius_bottom_left = 4
+	input_bg.corner_radius_bottom_right = 4
+	input_bg.content_margin_left = 6
+	input_bg.content_margin_right = 6
+	input_bg.content_margin_top = 4
+	input_bg.content_margin_bottom = 4
+	_chat_input_bar.add_theme_stylebox_override("panel", input_bg)
+	_chat_root.add_child(_chat_input_bar)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	_chat_input_bar.add_child(row)
+
+	_chat_channel_btn = Button.new()
+	_chat_channel_btn.text = "ALL"
+	_chat_channel_btn.focus_mode = Control.FOCUS_NONE
+	_chat_channel_btn.custom_minimum_size = Vector2(54, 24)
+	_chat_channel_btn.add_theme_font_size_override("font_size", 11)
+	_chat_channel_btn.pressed.connect(_toggle_chat_channel)
+	row.add_child(_chat_channel_btn)
+
+	_chat_input = LineEdit.new()
+	_chat_input.max_length = 140
+	_chat_input.placeholder_text = "Type message... (Enter send · Tab channel · Esc)"
+	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_input.add_theme_font_size_override("font_size", 12)
+	_chat_input.text_submitted.connect(_on_chat_line_submitted)
+	_chat_input.gui_input.connect(_on_chat_input_gui_input)
+	row.add_child(_chat_input)
+
+func _chat_team_channel_available() -> bool:
+	return not GameState.practice_mode and GameState.selected_mode in ["TDM", "CONQUEST"]
+
+func _apply_chat_channel(channel: String) -> void:
+	if channel.to_upper() == "TEAM" and _chat_team_channel_available():
+		_chat_channel = "TEAM"
+		if is_instance_valid(_chat_channel_btn):
+			_chat_channel_btn.text = "TEAM"
+			_chat_channel_btn.add_theme_color_override("font_color", Color("54b5ff"))
+	else:
+		_chat_channel = "ALL"
+		if is_instance_valid(_chat_channel_btn):
+			_chat_channel_btn.text = "ALL"
+			_chat_channel_btn.add_theme_color_override("font_color", WarUI.CYAN)
+
+func _toggle_chat_channel() -> void:
+	if not _chat_team_channel_available():
+		_apply_chat_channel("ALL")
+		return
+	_apply_chat_channel("TEAM" if _chat_channel == "ALL" else "ALL")
+
+func is_chat_open() -> bool:
+	return _chat_open
+
+func open_chat(channel: String = "ALL") -> void:
+	if not is_instance_valid(_chat_input_bar): return
+	_apply_chat_channel(channel)
+	_chat_open = true
+	_chat_input.text = ""
+	_chat_input_bar.visible = true
+	_chat_history_panel.add_theme_stylebox_override("panel", _chat_open_bg)
+	_refresh_chat_display()
+	_chat_input.call_deferred("grab_focus")
+
+func close_chat() -> void:
+	_chat_open = false
+	if is_instance_valid(_chat_input):
+		if _chat_input.is_inside_tree():
+			_chat_input.release_focus()
+		_chat_input.text = ""
+	if is_instance_valid(_chat_input_bar):
+		_chat_input_bar.visible = false
+	if is_instance_valid(_chat_history_panel):
+		_chat_history_panel.add_theme_stylebox_override("panel", _chat_idle_bg)
+	_refresh_chat_display()
+
+func _on_chat_input_gui_input(event: InputEvent) -> void:
+	if not _chat_open: return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_TAB or event.physical_keycode == KEY_TAB:
+			_toggle_chat_channel()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_ESCAPE or event.physical_keycode == KEY_ESCAPE:
+			close_chat()
+			chat_closed.emit()
+			get_viewport().set_input_as_handled()
+
+func _on_chat_line_submitted(raw_text: String) -> void:
+	var clean := raw_text.replace("\r", " ").replace("\n", " ").strip_edges()
+	var selected_channel := _chat_channel
+	close_chat()
+	if not clean.is_empty():
+		chat_submitted.emit(clean, selected_channel)
+	else:
+		chat_closed.emit()
+
+func add_chat_message(sender: String, team: String, channel: String, text: String, historical: bool = false) -> void:
+	if not is_instance_valid(_chat_list): return
+	var clean := text.strip_edges()
+	if clean.is_empty(): return
+	var tag := "[TEAM]" if channel.to_upper() == "TEAM" else "[ALL]"
+	var lbl := Label.new()
+	lbl.text = "%s %s: %s" % [tag, sender, clean]
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.add_theme_font_size_override("font_size", 12)
+	var col := WarUI.TEXT
+	if sender == GameState.username:
+		col = WarUI.ACCENT
+	elif channel.to_upper() == "TEAM":
+		col = Color("54b5ff")
+	elif team == "A":
+		col = Color("7bc7ff")
+	elif team == "B":
+		col = Color("ff8c82")
+	lbl.add_theme_color_override("font_color", col)
+	_chat_list.add_child(lbl)
+	var now_ms := Time.get_ticks_msec()
+	_chat_entries.append({
+		"label": lbl,
+		"posted_ms": now_ms - CHAT_IDLE_FADE_MS if historical else now_ms,
+	})
+	while _chat_entries.size() > MAX_CHAT_ENTRIES:
+		var dropped: Dictionary = _chat_entries.pop_front()
+		var old_lbl: Label = dropped.get("label")
+		if is_instance_valid(old_lbl):
+			old_lbl.queue_free()
+	_refresh_chat_display()
+	if not historical and sender != GameState.username:
+		Audio.ui_btn_click()
+
+func clear_chat() -> void:
+	close_chat()
+	for entry in _chat_entries:
+		var lbl: Label = entry.get("label")
+		if is_instance_valid(lbl):
+			lbl.queue_free()
+	_chat_entries.clear()
+	if is_instance_valid(_chat_history_panel):
+		_chat_history_panel.visible = false
+
+func _refresh_chat_display() -> void:
+	if not is_instance_valid(_chat_history_panel): return
+	var now_ms := Time.get_ticks_msec()
+	var total := _chat_entries.size()
+	var max_show := MAX_CHAT_VISIBLE_OPEN if _chat_open else MAX_CHAT_VISIBLE_IDLE
+	var min_idx := maxi(0, total - max_show)
+	var any_visible := false
+	for i in total:
+		var entry := _chat_entries[i]
+		var lbl: Label = entry.get("label")
+		if not is_instance_valid(lbl): continue
+		if i < min_idx:
+			lbl.visible = false
+			continue
+		if _chat_open:
+			lbl.visible = true
+			lbl.modulate.a = 1.0
+			any_visible = true
+		else:
+			var age_ms := now_ms - int(entry.get("posted_ms", 0))
+			if age_ms >= CHAT_IDLE_FADE_MS:
+				lbl.visible = false
+			else:
+				lbl.visible = true
+				var remaining := float(CHAT_IDLE_FADE_MS - age_ms) / 1500.0
+				lbl.modulate.a = clampf(remaining, 0.0, 1.0)
+				any_visible = true
+	_chat_history_panel.visible = any_visible
 
 func set_ping(ms: int) -> void:
 	_current_ping = ms
@@ -2005,6 +2246,11 @@ func set_ping(ms: int) -> void:
 
 func _process(delta: float) -> void:
 	if not visible: return
+	if not _chat_open and not _chat_entries.is_empty():
+		_chat_refresh_timer += delta
+		if _chat_refresh_timer >= 0.1:
+			_chat_refresh_timer = 0.0
+			_refresh_chat_display()
 	update_player_header()
 	_update_ability_card()
 	if not death_panel.visible:
@@ -2156,6 +2402,7 @@ func _input(event: InputEvent) -> void:
 func _exit_tree() -> void:
 	clear_missile_lock(0)
 	clear_feed()
+	_chat_entries.clear()
 	_radar_contacts.clear()
 	_sb_rows.clear()
 	_sb_team_a_order.clear()

@@ -847,6 +847,13 @@ func _on_message(kind: Variant, payload: Variant, source_room: Variant, generati
 	if String(kind) == "payload_ammo":
 		payload_ammo_received.emit(msg)
 		return
+	if String(kind) == "chat_history":
+		var entries: Variant = msg.get("messages", [])
+		if entries is Array:
+			for entry in entries:
+				if entry is Dictionary:
+					_emit_chat_entry(entry, true)
+		return
 	if not connected: return
 	match String(kind):
 		"fire":
@@ -877,6 +884,18 @@ func _on_message(kind: Variant, payload: Variant, source_room: Variant, generati
 		"grenade": _on_grenade_message(msg)
 		"grenade_rejected": _settle_grenade_rejection(int(msg.get("request_id", 0)))
 		"explosion": explosion_received.emit(int(msg.get("id", 0)), _vec(msg.get("pos", [])), String(msg.get("throwable", "frag")))
+		"chat": _emit_chat_entry(msg, false)
+
+func _emit_chat_entry(msg: Dictionary, historical: bool) -> void:
+	var text := String(msg.get("text", "")).strip_edges()
+	if text.is_empty(): return
+	var sender := String(msg.get("sender", ""))
+	if sender.is_empty(): return
+	var team := String(msg.get("team", ""))
+	var channel := String(msg.get("channel", "ALL")).to_upper()
+	if channel != "TEAM":
+		channel = "ALL"
+	chat_received.emit(sender, team, channel, text, historical)
 
 func _vec(value: Variant) -> Vector3:
 	if value is Vector3: return value
@@ -1056,6 +1075,15 @@ func send_vehicle_seat(id: String, enter: bool) -> void:
 
 func send_smoke(pos: Vector3) -> void:
 	if room != null: room.send_message("deploy_smoke", {"position": [pos.x, pos.y, pos.z]})
+
+func send_chat(text: String, channel: String = "ALL") -> void:
+	if room == null or not connected: return
+	var clean := text.replace("\r", " ").replace("\n", " ").replace("\t", " ").strip_edges()
+	if clean.is_empty(): return
+	if clean.length() > 140:
+		clean = clean.substr(0, 140)
+	var norm_channel := "TEAM" if channel.strip_edges().to_upper() == "TEAM" else "ALL"
+	room.send_message("chat", {"text": clean, "channel": norm_channel})
 
 func send_vehicle_input(throttle: float, steer: float, brake: bool, gear: int) -> void:
 	# Controls are sampled once per SDK input tick; this legacy-shaped entry

@@ -22,6 +22,7 @@ signal missile_launched(id: int, weapon: String, position: Vector3, direction: V
 signal missile_impacted(id: int, position: Vector3)
 signal damage_received(target: String, pos: Vector3, direction: Vector3, amount: int)
 signal respawn_received(pos: Vector3)
+signal chat_received(sender: String, team: String, channel: String, text: String, historical: bool)
 signal connection_changed(connected: bool)
 signal connection_error(reason: String)
 
@@ -89,6 +90,9 @@ func send_vehicle_seat(_id: String, _enter: bool) -> void:
 	pass
 
 func send_smoke(_pos: Vector3) -> void:
+	pass
+
+func send_chat(_text: String, _channel: String = "ALL") -> void:
 	pass
 
 func send_vehicle_input(_throttle: float, _steer: float, _brake: bool, _gear: int) -> void:

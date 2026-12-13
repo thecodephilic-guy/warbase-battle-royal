@@ -575,11 +575,13 @@ func _physics_process(delta: float) -> void:
 		if _roadkill_cooldowns[target_id] <= 0.0:
 			_roadkill_cooldowns.erase(target_id)
 	
-	if is_driven and not is_destroyed:
+	var scene := get_tree().current_scene if is_inside_tree() else null
+	var chat_open: bool = scene != null and "hud" in scene and is_instance_valid(scene.hud) and scene.hud.has_method("is_chat_open") and scene.hud.is_chat_open()
+	if is_driven and not is_destroyed and not chat_open:
 		_process_driving_input(delta)
 		_process_roadkill_damage()
 	else:
-		# Auto engine braking when uncrewed
+		# Auto engine braking when uncrewed or typing in chat
 		engine_force = 0.0
 		brake = 12.0
 		if not is_destroyed and _parked_settle_timer > 0.0:

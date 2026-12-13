@@ -98,6 +98,8 @@ func _ready() -> void:
 	hud.redeploy_pressed.connect(_request_redeployment)
 	hud.quit_pressed.connect(_quit_to_menu)
 	hud.scoreboard_closed.connect(_on_scoreboard_closed)
+	hud.chat_submitted.connect(_on_chat_submitted)
+	hud.chat_closed.connect(_on_chat_closed)
 	
 	menu = MenuScript.new()
 	menu.name = "Menu"
@@ -127,6 +129,7 @@ func _ready() -> void:
 	net.kill_confirmed.connect(_on_kill_confirmed)
 	net.elimination_received.connect(_on_elimination_received)
 	net.respawn_received.connect(_on_net_respawn)
+	net.chat_received.connect(_on_chat_received)
 	net.connection_changed.connect(_on_conn)
 	net.connection_error.connect(func(reason: String) -> void:
 		GameState.online_ready = false
@@ -323,12 +326,31 @@ func _ensure_conquest_ui() -> void:
 	tactical_map.configure(world, map_builder, player)
 
 func _input(event: InputEvent) -> void:
+	if phase == Phase.MENU:
+		return
+	if is_instance_valid(hud) and hud.is_chat_open():
+		if event.is_action_pressed("pause") or (event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE):
+			hud.close_chat()
+			_on_chat_closed()
+			get_viewport().set_input_as_handled()
+		return
+	if phase != Phase.PAUSED and not _tactical_map_open and not hud.is_editing_drone() and not hud.is_board_visible():
+		var chat_key := event as InputEventKey
+		if chat_key != null and chat_key.pressed and not chat_key.echo:
+			var kc := chat_key.keycode
+			var pkc := chat_key.physical_keycode
+			if kc == KEY_ENTER or kc == KEY_KP_ENTER or pkc == KEY_ENTER or pkc == KEY_KP_ENTER:
+				_open_chat("ALL")
+				get_viewport().set_input_as_handled()
+				return
+			if kc == KEY_Y or pkc == KEY_Y:
+				_open_chat("TEAM")
+				get_viewport().set_input_as_handled()
+				return
 	if phase == Phase.DEAD:
 		if hud.is_editing_drone() and event.is_action_pressed("pause"):
 			hud.close_drone_editor()
 			get_viewport().set_input_as_handled()
-		return
-	if phase == Phase.MENU:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and (event.physical_keycode == KEY_M or event.keycode == KEY_M) and GameState.selected_mode == "CONQUEST":
 		_toggle_tactical_map()
@@ -365,6 +387,32 @@ func _input(event: InputEvent) -> void:
 		_grenade_aiming = false
 		_hide_grenade_preview()
 		_throw_grenade()
+
+func _open_chat(channel: String) -> void:
+	if not is_instance_valid(hud): return
+	hud.open_chat(channel)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if net.has_method("set_gameplay_input_enabled"): net.set_gameplay_input_enabled(false)
+
+func _on_chat_submitted(text: String, channel: String) -> void:
+	if GameState.practice_mode or not net.connected:
+		if is_instance_valid(hud):
+			hud.add_chat_message(GameState.username, "", "ALL", text, false)
+	else:
+		net.send_chat(text, channel)
+	_on_chat_closed()
+
+func _on_chat_closed() -> void:
+	var gameplay_enabled := phase == Phase.PLAYING and not _tactical_map_open and not hud.is_board_visible() and is_instance_valid(player) and not player.is_dead
+	if net.has_method("set_gameplay_input_enabled"): net.set_gameplay_input_enabled(gameplay_enabled)
+	if phase == Phase.PLAYING and not _tactical_map_open and not hud.is_board_visible():
+		_capture_mouse()
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _on_chat_received(sender: String, team: String, channel: String, text: String, historical: bool) -> void:
+	if is_instance_valid(hud):
+		hud.add_chat_message(sender, team, channel, text, historical)
 
 func _toggle_tactical_map() -> void:
 	if not is_instance_valid(tactical_map): return
