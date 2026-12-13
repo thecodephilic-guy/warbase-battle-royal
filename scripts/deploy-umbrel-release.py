@@ -1,10 +1,10 @@
 import subprocess, sys, time, json, urllib.request, urllib.error
 
 D = ['docker', 'exec', 'portainer_docker_1', 'docker', '-H', 'unix:///data/docker.sock']
-IMAGE = 'warbase-colyseus:release-20261212'
+IMAGE = 'warbase-colyseus:release-20261213'
 CONTAINER_NAME = 'warbase-colyseus-candidate'
-BACKUP_NAME = 'warbase-colyseus-backup-pre-20261212'
-STAGE_NAME = 'warbase-colyseus-stage-20261212'
+BACKUP_NAME = 'warbase-colyseus-backup-pre-20261213'
+STAGE_NAME = 'warbase-colyseus-stage-20261213'
 
 def check_docker_access():
     res = subprocess.run(D + ['info'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
