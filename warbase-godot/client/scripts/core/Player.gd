@@ -430,6 +430,10 @@ func kill() -> void:
 	if is_dead:
 		return
 	is_dead = true
+	nitro_active = false
+	airbrake_active = false
+	ability_active_timer = 0.0
+	ability_cooldown = 0.0
 	if is_instance_valid(_drone_visual):
 		_crash_focus = _drone_visual.call("begin_crash", velocity) as Node3D
 	died.emit()
@@ -440,6 +444,10 @@ func apply_deployed_chassis() -> void:
 		_drone_visual.call("set_chassis", GameState.selected_drone_chassis)
 
 func respawn_at(pos: Vector3) -> void:
+	nitro_active = false
+	airbrake_active = false
+	ability_active_timer = 0.0
+	ability_cooldown = 0.0
 	max_health = float(GameState.max_health_for_chassis(GameState.selected_drone_chassis))
 	health = max_health
 	ground_roll = 0.0

@@ -99,6 +99,17 @@ func run() -> void:
 	var wing_cruise: Dictionary = wing_flight.step(Vector3(0, 40, 0), Vector3(0, 0, -14), {"move_x": 0.0, "move_y": 0.0, "move_z": 1.0, "yaw": 0.0, "sprint": 1.0, "mobility_mode": "wing"}, 1.0 / 60.0)
 	var wing_brake: Dictionary = wing_flight.step(Vector3(0, 40, 0), Vector3(0, 0, -14), {"move_x": 0.0, "move_y": 0.0, "move_z": -1.0, "yaw": 0.0, "sprint": 0.0, "mobility_mode": "wing"}, 1.0 / 60.0)
 	check((wing_brake["velocity"] as Vector3).length() < (wing_cruise["velocity"] as Vector3).length(), "fixed-wing airbrake input (move_z=-1) decelerates consistently with server prediction")
+	main.player.airbrake_active = true
+	main.player.nitro_active = true
+	main.player.kill()
+	check(not main.player.airbrake_active and not main.player.nitro_active, "death resets active drone ability flags")
+	main.player.airbrake_active = true
+	main.player.respawn_at(spawn_pos)
+	check(not main.player.airbrake_active and not main.player.nitro_active, "respawn clears residual airbrake/nitro flags")
+	net_probe._reconciled_instance = {"is_dead": false, "health": 75.0}
+	var exit_state := {"x": 0.0, "y": 40.0, "z": 0.0, "vx": 0.0, "vy": 0.0, "vz": -4.0}
+	net_probe._predict_infantry_step({"dt": 1.0 / 60.0}, exit_state, {"vehicle_index": 0, "yaw": 0.0, "mobility_index": 4})
+	check(float(exit_state["vx"]) == 0.0 and float(exit_state["vy"]) < -0.1 and float(exit_state["vz"]) < -3.9, "vehicle exit replay preserves wing mobility mode instead of falling back to quad")
 	net_probe.hit_confirmed.connect(func(kind: String, amount: int) -> void: confirmed_hits.append([kind, amount]))
 	net_probe._on_message("hit_confirmed", {"type": "headshot", "damage": 42}, fake_room, net_probe._connection_generation)
 	check(confirmed_hits.size() == 1 and confirmed_hits[0] == ["headshot", 42], "hit confirmation events propagate to HUD and audio")

@@ -8,9 +8,15 @@ import sys
 import tempfile
 import time
 from map_integrity_gate import ensure_map_integrity
+from netcode_parity_gate import verify_all as verify_netcode_parity
 
 root = pathlib.Path(__file__).resolve().parents[1]
 godot = os.environ.get("GODOT", "/Applications/Godot.app/Contents/MacOS/Godot")
+parity_errors = verify_netcode_parity(root)
+if parity_errors:
+    for err in parity_errors:
+        print(f"NETCODE_PARITY_FAIL: {err}", file=sys.stderr)
+    sys.exit(1)
 ensure_map_integrity(root, pathlib.Path(godot))
 commands = [
     (["--script", "res://scripts/tests/test_drone_hangar.gd"], "DRONE_HANGAR_TEST failures=0"),

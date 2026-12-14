@@ -29,13 +29,14 @@ class MoveInput extends Schema {
 defineTypes(MoveInput, { move_x: 'number', move_y: 'number', move_z: 'number', yaw: 'number', pitch: 'number', jump: 'number', sprint: 'number', crouch: 'number', vehicle_throttle: 'number', vehicle_steer: 'number', vehicle_brake: 'number', vehicle_gear: 'number', vehicle_index: 'number', vehicle_generation: 'number', mobility_index: 'number' });
 
 export const activeRooms = new Map<string, { id: string; room: string; name: string; map: string; mode: string; timeOfDay: string; clients: number; bots: number; maxClients: number; patchRateHz?: number }>();
-type JoinOptions = { protocol_version?: number; username?: string; room?: string; cid?: string; map?: string; map_name?: string; mode?: string; time_of_day?: string; timeOfDay?: string; name?: string; patchRateHz?: number; patch_rate_hz?: number };
+type JoinOptions = { protocol_version?: number; username?: string; room?: string; cid?: string; map?: string; map_name?: string; mode?: string; time_of_day?: string; timeOfDay?: string; name?: string; patchRateHz?: number; patch_rate_hz?: number; chassis?: string; mobility_mode?: string };
 type RoomCreationAllowance = { allow(key: string, limit: number, windowMs: number, now?: number): boolean };
 type ValidRoomSettings = { requested: string; map: string; requestedMode: string; timeOfDay: string };
 type PlayerRuntime = { username: string; map: string; lastShotByWeapon: Record<string, number>; pendingHit: boolean; reloadUntil: number; spawnAt: number;
   ammoByWeapon: Record<string, number>; reserveByWeapon: Record<string, number>; animationStartedAt: number; pendingWeaponId: string; pendingShotId: number; protectedUntil: number;
   grenadeLastThrow: number; grenadeLastRequestId: number; smokeLastDeploy: number; reloadToken: number; reloadTimer?: { clear(): void };
   manualRedeploy: boolean;
+  initialChassisSynced: boolean;
   emptyInputStreak: number;
   jitterStepDebt: number;
   offhandReloads: Map<string, { clear(): void }>;
@@ -484,7 +485,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       const runtime = this.internal.get(client.sessionId);
       const p = this.state.players.get(runtime?.username ?? '');
       if (!p || !runtime || p.is_dead || p.driving_vehicle) return;
-      if (p.mobility_mode !== 'tracked') return;
+      if (p.mobility_mode !== 'tracked' && p.mobility_mode !== 'heli') return;
       const now = Date.now();
       if (now - runtime.smokeLastDeploy < SMOKE_COOLDOWN_MS) return;
 
@@ -529,6 +530,11 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
       p.team = auth?.queueTeam ?? (players.filter((player) => player.team === 'A' && !player.is_bot).length <= players.filter((player) => player.team === 'B' && !player.is_bot).length ? 'A' : 'B');
     } else p.team = 'NONE';
     p.username = username;
+    const rawChassis = String(options?.chassis ?? options?.mobility_mode ?? '').trim().toLowerCase();
+    const normalizedChassis = rawChassis === 'quad' ? 'heli' : rawChassis;
+    if (normalizedChassis && ['wheels', 'tracked', 'heli', 'wing'].includes(normalizedChassis)) {
+      p.mobility_mode = normalizedChassis;
+    }
     p.health = maxHealthForChassis(p.mobility_mode);
     this.state.players.set(username, p);
     this.simulationPlayers.set(username, p as PlayerState & BotPlayer & VehiclePlayer);
@@ -536,7 +542,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     client.view.add(p, PRIVATE_VIEW_TAG);
     const listing = activeRooms.get(this.roomId); if (listing) listing.clients = this.clients.length;
     const runtime: PlayerRuntime = {
-      username, map: String(this.metadata?.map ?? 'industrial'), lastShotByWeapon: {}, manualRedeploy: false, emptyInputStreak: 0, jitterStepDebt: 0, offhandReloads: new Map(), pendingHit: false,
+      username, map: String(this.metadata?.map ?? 'industrial'), lastShotByWeapon: {}, manualRedeploy: false, initialChassisSynced: Boolean(normalizedChassis && ['wheels', 'tracked', 'heli', 'wing'].includes(normalizedChassis)), emptyInputStreak: 0, jitterStepDebt: 0, offhandReloads: new Map(), pendingHit: false,
       reloadUntil: 0, reloadToken: 0, spawnAt: 0, ammoByWeapon: {}, reserveByWeapon: {},
       animationStartedAt: Date.now(), pendingWeaponId: 'ak47', pendingShotId: 0,
       protectedUntil: Date.now() + 2500, grenadeLastThrow: 0, grenadeLastRequestId: 0, smokeLastDeploy: 0,
@@ -615,7 +621,15 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     const movementYaw = movementInput?.yaw ?? p.yaw;
     const mobilityIndex = movementInput?.mobility_index ?? -1;
     if (Number.isInteger(mobilityIndex) && mobilityIndex >= 0 && mobilityIndex < DRONE_MOBILITY_MODES.length) {
-      p.mobility_mode = DRONE_MOBILITY_MODES[mobilityIndex];
+      const prevMode = p.mobility_mode;
+      const nextMode = DRONE_MOBILITY_MODES[mobilityIndex];
+      p.mobility_mode = nextMode;
+      if (!internal.initialChassisSynced) {
+        internal.initialChassisSynced = true;
+        if (!p.is_dead && now <= internal.protectedUntil && p.health === maxHealthForChassis(prevMode)) {
+          p.health = maxHealthForChassis(nextMode);
+        }
+      }
     }
     const flight = stepDroneFlight(this.geometry, from, [p.vx, p.vy, p.vz], {
       move_x: movementInput?.move_x ?? 0, move_y: movementInput?.move_y ?? 0,
@@ -1566,6 +1580,7 @@ export class BattleRoom extends Room<{ state: BattleState; input: MoveInput }> {
     const spawn = this.geometry.spawns[spawnIndex];
     p.x = spawn[0]; p.y = spawn[1] + DRONE_SPAWN_OFFSET; p.z = spawn[2];
     this.cancelReload(internal);
+    internal.initialChassisSynced = true;
     p.health = maxHealthForChassis(p.mobility_mode); p.is_dead = false; p.vx = 0; p.vy = 0; p.vz = 0; p.animation_time = 0; p.pose_time_ms = Date.now(); p.animation = 'idle'; p.animation_code = 0; p.grenades = 2; internal.grenadeLastThrow = 0; internal.smokeLastDeploy = 0; internal.animationStartedAt = Date.now(); internal.protectedUntil = Date.now() + 2500;
     this.restockAmmo(p, internal);
     internal.spawnAt = 0;

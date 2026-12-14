@@ -622,12 +622,12 @@ test('BattleRoom admission, combat authority, ammo and lifecycle', async (t) => 
     assert.equal(room.isPositionSmoked([10, 2, 10]), true);
     assert.equal(room.isPositionSmoked([50, 2, 50]), false);
 
-    // Network message validation: non-tracked cannot deploy smoke
-    pilot.mobility_mode = 'heli';
+    // Network message validation: wing cannot deploy ground smoke or heli flares
+    pilot.mobility_mode = 'wing';
     const initialZones = (room as any).smokeZones.length;
     client.send('deploy_smoke', { position: [10, 2, 10] });
     await new Promise(resolve => setTimeout(resolve, 50));
-    assert.equal((room as any).smokeZones.length, initialZones, 'heli chassis cannot deploy smoke');
+    assert.equal((room as any).smokeZones.length, initialZones, 'wing chassis cannot deploy smoke');
 
     // Hostile input: tracked chassis rejecting malformed coordinates
     pilot.mobility_mode = 'tracked';
@@ -808,6 +808,64 @@ test('BattleRoom admission, combat authority, ammo and lifecycle', async (t) => 
     assert.ok(player.z < startZ - 6.0, `expected smooth continuous wing travel along -Z, got delta=${startZ - player.z}`);
     assert.ok(player.vz < -10.0, `expected maintained high forward speed, got vz=${player.vz}`);
     await client.leave();
+  });
+
+  await t.test('initial chassis health matches selected class and heli flares decoy incoming missiles', async () => {
+    const room = await testing.createRoom<BattleRoom>('battle', { room: 'industrial-public' });
+    const tank = await testing.connectTo(room, { username: 'tank-spawn', room: 'industrial-public', chassis: 'tracked' });
+    const heli = await testing.connectTo(room, { username: 'heli-flares', room: 'industrial-public', chassis: 'heli' });
+    const shooter = await testing.connectTo(room, { username: 'aim9-shooter', room: 'industrial-public', chassis: 'wing' });
+
+    const tankPlayer = room.state.players.get('tank-spawn')!;
+    const heliPlayer = room.state.players.get('heli-flares')!;
+    const shooterPlayer = room.state.players.get('aim9-shooter')!;
+    assert.equal(tankPlayer.mobility_mode, 'tracked');
+    assert.equal(tankPlayer.health, 220, 'tracked drone spawns with 220 HP');
+    assert.equal(shooterPlayer.mobility_mode, 'wing');
+    assert.equal(shooterPlayer.health, 75, 'wing drone spawns with 75 HP');
+
+    // Also verify first input fallback updates undamaged initial chassis health (e.g. MatchQueue joins)
+    const lateTank = await testing.connectTo(room, { username: 'queue-tank', room: 'industrial-public' });
+    const lateTankPlayer = room.state.players.get('queue-tank')!;
+    assert.equal(lateTankPlayer.health, 100);
+    const lateInput = lateTank.input<any>();
+    lateInput.data.mobility_index = 2; // 'tracked'
+    const lateSeq = lateInput.send();
+    await waitFor(() => lateTankPlayer.ack_input_sequence >= lateSeq);
+    assert.equal(lateTankPlayer.mobility_mode, 'tracked');
+    assert.equal(lateTankPlayer.health, 220, 'first chassis sync updates undamaged initial spawn health');
+
+    // Remove bots so missile locks cleanly onto heli-flares
+    for (const [name, p] of room.state.players) {
+      if (p.is_bot) room.state.players.delete(name);
+    }
+    heliPlayer.x = -22; heliPlayer.y = 10; heliPlayer.z = -20; heliPlayer.team = 'A';
+    shooterPlayer.x = -22; shooterPlayer.y = 10; shooterPlayer.z = 20; shooterPlayer.team = 'B';
+    shooter.send('loadout', { primary: 'aim9', secondary: 'pistol', tertiary: '', manual_redeploy: true });
+    await waitFor(() => shooterPlayer.primary_payload === 'aim9');
+    shooter.send('switch', { weapon: 'aim9' });
+    await waitFor(() => shooterPlayer.weapon_id === 'aim9');
+    const shooterRuntime = (room as any).internal.get(shooter.sessionId);
+    shooterRuntime.lastShotByWeapon.aim9 = 0;
+
+    let lockBroken = false;
+    heli.onMessage('missile_lock', () => {});
+    heli.onMessage('missile_lock_break', () => { lockBroken = true; });
+    heli.onMessage('smoke_screen', () => {});
+    shooter.send('fire', { shot_id: 1, weapon: 'aim9', origin: [-22, 10, 20], hit: [-22, 10, -20], yaw: 0, pitch: 0, normal: [0, 1, 0] });
+
+    await waitFor(() => (room as any).missiles.size === 1);
+    const [missile] = [...(room as any).missiles.values()];
+    await waitFor(() => missile.trackedTarget === 'heli-flares');
+
+    heli.send('deploy_smoke', { position: [heliPlayer.x, heliPlayer.y, heliPlayer.z] });
+    await waitFor(() => missile.decoyed === true && lockBroken);
+    assert.equal(missile.trackedTarget, undefined, 'heli flares break server missile tracking');
+
+    await lateTank.leave();
+    await shooter.leave();
+    await heli.leave();
+    await tank.leave();
   });
 
   await t.test('missile threat warnings emit immediately, throttle to 10 Hz, and isolate multiple independent missiles', async () => {

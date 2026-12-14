@@ -176,6 +176,7 @@ func _on_admission_ready(token: String, error: Variant, username: String, room_n
 		"map": GameState.selected_map,
 		"mode": GameState.selected_mode,
 		"time_of_day": GameState.selected_time,
+		"chassis": GameState.selected_drone_chassis,
 	}), generation)
 
 func _bind_battle_room(joining_room: Variant, generation: int) -> void:
@@ -782,7 +783,13 @@ func _predict_composite_step(ctx: Variant, world: Variant, command: Variant) -> 
 func _predict_infantry_step(ctx: Variant, state: Variant, command: Variant) -> void:
 	var infantry_command: Variant = command
 	if int(command.vehicle_index) >= 0:
-		infantry_command = {"move_x": 0.0, "move_z": 0.0, "move_y": 0.0, "jump": 0.0, "sprint": 0.0, "crouch": 0.0, "yaw": float(command.yaw)}
+		var m_idx: Variant = command.get("mobility_index")
+		var exit_mode := GameState.selected_drone_chassis
+		if m_idx != null and is_finite(float(m_idx)):
+			var idx := int(m_idx)
+			if idx >= 0 and idx < DroneFlight.MOBILITY_MODES.size():
+				exit_mode = DroneFlight.MOBILITY_MODES[idx]
+		infantry_command = {"move_x": 0.0, "move_z": 0.0, "move_y": 0.0, "jump": 0.0, "sprint": 0.0, "crouch": 0.0, "yaw": float(command.yaw), "mobility_mode": exit_mode}
 	if _qa_timing: _profiled_predict_server_step(ctx, state, infantry_command)
 	else: _predict_server_step(ctx, state, infantry_command)
 
