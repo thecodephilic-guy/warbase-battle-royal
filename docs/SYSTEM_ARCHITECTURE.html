@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WarBase — Complete System &amp; Netcode Architecture</title>
+<style>
+  :root {
+    --bg: #f1f5f9;
+    --sheet-bg: #ffffff;
+    --ink: #0f172a;
+    --muted: #475569;
+    --subtle: #64748b;
+    --line: #cbd5e1;
+    --blue: #2563eb;
+    --blue-bg: #eff6ff;
+    --blue-bd: #93c5fd;
+    --purple: #7c3aed;
+    --purple-bg: #f5f3ff;
+    --purple-bd: #c4b5fd;
+    --green: #059669;
+    --green-bg: #ecfdf5;
+    --green-bd: #6ee7b7;
+    --amber: #d97706;
+    --amber-bg: #fffbeb;
+    --amber-bd: #fcd34d;
+    --rose: #dc2626;
+    --rose-bg: #fef2f2;
+    --rose-bd: #fca5a5;
+    --slate-bg: #f8fafc;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  code, .mono {
+    font-family: "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    font-size: 0.9em;
+  }
+
+  /* Screen Toolbar (hidden in PDF export) */
+  .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: #0f172a;
+    color: #f8fafc;
+    padding: 10px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.25);
+  }
+  .toolbar-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .toolbar-title { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; }
+  .nav-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .nav-pill {
+    color: #cbd5e1;
+    text-decoration: none;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  .nav-pill:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+  .btn-pdf {
+    background: #2563eb;
+    color: #ffffff;
+    border: none;
+    padding: 8px 16px;
+    border-radius: 6px;
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-pdf:hover { background: #1d4ed8; }
+
+  /* Landscape Blueprint Pages (sized to fit A4 Landscape cleanly) */
+  .pages {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+    padding: 20px;
+  }
+
+  .sheet {
+    width: 1120px;
+    min-height: 752px;
+    background: var(--sheet-bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 16px 20px 14px 20px;
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .sheet-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    border-bottom: 2px solid var(--ink);
+    padding-bottom: 7px;
+    margin-bottom: 8px;
+  }
+  .sheet-kicker {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--blue);
+    margin-bottom: 2px;
+  }
+  .sheet-title {
+    font-size: 16.5px;
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    margin: 0;
+  }
+  .sheet-meta {
+    text-align: right;
+    font-size: 9.5px;
+    color: var(--muted);
+    line-height: 1.35;
+    flex-shrink: 0;
+    max-width: 360px;
+  }
+
+  .diagram-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+  }
+  .diagram-wrap svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .legend-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    border-top: 1px solid var(--line);
+    padding-top: 7px;
+    margin-top: 8px;
+    font-size: 10px;
+    color: var(--muted);
+  }
+  .legend-items { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; border: 1.5px solid; display: inline-block; }
+
+  .callout-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 8px;
+  }
+  .callout {
+    background: var(--slate-bg);
+    border: 1px solid var(--line);
+    border-left-width: 4px;
+    border-radius: 5px;
+    padding: 7px 10px;
+    font-size: 10.2px;
+    line-height: 1.38;
+  }
+  .callout strong { display: block; font-size: 10.8px; margin-bottom: 2px; color: var(--ink); }
+  .callout.blue { border-left-color: var(--blue); }
+  .callout.purple { border-left-color: var(--purple); }
+  .callout.green { border-left-color: var(--green); }
+  .callout.amber { border-left-color: var(--amber); }
+  .callout.rose { border-left-color: var(--rose); }
+
+  /* SVG typography */
+  svg text {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .t-mono {
+    font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace !important;
+  }
+
+  @page {
+    size: A4 landscape;
+    margin: 6mm;
+  }
+
+  @media print {
+    body { background: #ffffff; }
+    .toolbar { display: none !important; }
+    .pages { gap: 0; padding: 0; display: block; }
+    .sheet {
+      width: 100%;
+      height: 196mm;
+      min-height: 0;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      padding: 4mm 6mm;
+      margin: 0;
+      page-break-after: always;
+      break-after: page;
+    }
+    .sheet:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="toolbar-left">
+    <span class="toolbar-title">WarBase Battle Royale — System Architecture Blueprint</span>
+    <div class="nav-pills">
+      <a class="nav-pill" href="#page-1">1. End-to-End Topology</a>
+      <a class="nav-pill" href="#page-2">2. Godot 4.7 Engine Fit</a>
+      <a class="nav-pill" href="#page-3">3. Netcode &amp; Twin Physics</a>
+      <a class="nav-pill" href="#page-4">4. Admission &amp; Combat Flows</a>
+      <a class="nav-pill" href="#page-5">5. Build, Maps &amp; QA Gates</a>
+    </div>
+  </div>
+  <button class="btn-pdf" onclick="window.print()">Export / Save as PDF</button>
+</div>
+
+<div class="pages">
+
+<!-- ======================================================================= -->
+<!-- PAGE 1: MASTER END-TO-END SYSTEM TOPOLOGY                               -->
+<!-- ======================================================================= -->
+<section class="sheet" id="page-1">
+  <div class="sheet-header">
+    <div>
+      <div class="sheet-kicker">Sheet 1 of 5 · System Overview &amp; Production Topology</div>
+      <h1 class="sheet-title">WarBase End-to-End Architecture: Clients, Edge Gateway, Colyseus &amp; Ops</h1>
+    </div>
+    <div class="sheet-meta">
+      <strong>Protocol v16</strong> · Godot 4.7.2 + Colyseus 0.18.10 (Node 22)<br>
+      Entrypoint: <code>https://war.vaidik.blog/</code> → <code>/colyseus/</code>
+    </div>
+  </div>
+
+  <div class="diagram-wrap">
+    <svg viewBox="0 0 1076 530" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="arr-dark" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+        </marker>
+        <marker id="arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+        </marker>
+        <marker id="arr-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+        </marker>
+        <marker id="arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+        </marker>
+        <marker id="arr-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+        </marker>
+        <marker id="arr-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+        </marker>
+      </defs>
+
+      <!-- COLUMN 1: PLAYERS / GODOT CLIENTS -->
+      <rect x="6" y="10" width="244" height="508" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+      <text x="18" y="30" font-size="11.5" font-weight="800" fill="#1e40af">1. PLAYER CLIENTS (GODOT 4.7)</text>
+      <text x="18" y="44" font-size="9.5" fill="#3b82f6">Rendering · Input · Audio · Client Prediction</text>
+
+      <!-- Browser / Web Client -->
+      <rect x="18" y="56" width="220" height="194" rx="7" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+      <text x="28" y="74" font-size="11" font-weight="700" fill="#0f172a">Web / CrazyGames Client</text>
+      <text x="28" y="88" font-size="9" fill="#475569">HTML5 Shell (crazygames_shell.html)</text>
+      <rect x="26" y="96" width="204" height="36" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+      <text x="33" y="111" font-size="9.2" font-weight="700" fill="#1e3a8a">Godot WebGL Compatibility + WASM</text>
+      <text x="33" y="124" font-size="8.2" fill="#475569">index.pck + side.wasm + WebRenderBudget</text>
+      <rect x="26" y="138" width="204" height="36" rx="4" fill="#f5f3ff" stroke="#c4b5fd"/>
+      <text x="33" y="153" font-size="9.2" font-weight="700" fill="#5b21b6">Colyseus GDExtension (dlink WASM)</text>
+      <text x="33" y="166" font-size="8" fill="#475569">libcolyseus_godot.web.wasm32.release.wasm</text>
+      <rect x="26" y="180" width="204" height="30" rx="4" fill="#fefce8" stroke="#fde047"/>
+      <text x="33" y="194" font-size="9" font-weight="700" fill="#854d0e">CrazyGames SDK v3 JS Bridge</text>
+      <text x="33" y="205" font-size="8.2" fill="#713f12">Ads pause/mute · Invite params · Settings</text>
+      <text x="28" y="226" font-size="8.4" fill="#475569">HTTP Admission: Godot HTTPRequest</text>
+      <text x="28" y="239" font-size="8.4" fill="#475569">On-demand maps: map-&lt;id&gt;-&lt;hash&gt;.pck</text>
+
+      <!-- Native Client -->
+      <rect x="18" y="264" width="220" height="148" rx="7" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+      <text x="28" y="282" font-size="11" font-weight="700" fill="#0f172a">Native Desktop Client</text>
+      <text x="28" y="296" font-size="9" fill="#475569">macOS (.dylib) · Windows (.dll) · Linux (.so)</text>
+      <rect x="26" y="304" width="204" height="36" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+      <text x="33" y="319" font-size="9.2" font-weight="700" fill="#1e3a8a">Godot Mobile / Forward+ Renderer</text>
+      <text x="33" y="332" font-size="8" fill="#475569">MetalFX (Mac) · FSR 1 (Win/Linux) · 2–4x MSAA</text>
+      <rect x="26" y="346" width="204" height="36" rx="4" fill="#f5f3ff" stroke="#c4b5fd"/>
+      <text x="33" y="361" font-size="9.2" font-weight="700" fill="#5b21b6">Colyseus Native GDExtension v0.18.9</text>
+      <text x="33" y="374" font-size="8.1" fill="#475569">client.http + InputHandle + Predict + Callbacks</text>
+      <text x="28" y="399" font-size="8.4" fill="#475569">All 7 maps bundled inside native .pck</text>
+
+      <!-- Offline Practice Mode -->
+      <rect x="18" y="424" width="220" height="82" rx="7" fill="#ffffff" stroke="#64748b" stroke-dasharray="4 3" stroke-width="1.2"/>
+      <text x="28" y="442" font-size="10.3" font-weight="700" fill="#0f172a">Offline Practice Mode (No Server)</text>
+      <text x="28" y="457" font-size="8.6" fill="#475569">colyseus_authoritative_sim = false</text>
+      <text x="28" y="471" font-size="8.6" fill="#475569">Player.gd runs DroneFlight.step() locally</text>
+      <text x="28" y="485" font-size="8.6" fill="#475569">BotManager.gd spawns 7 local WarBot AI</text>
+      <text x="28" y="498" font-size="8.6" fill="#475569">WeaponSystem applies local damage directly</text>
+
+      <!-- COLUMN 2: EDGE / CLOUDFLARE / NGINX GATEWAY -->
+      <rect x="286" y="56" width="210" height="360" rx="10" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
+      <text x="298" y="76" font-size="11.5" font-weight="800" fill="#991b1b">2. EDGE &amp; GATEWAY</text>
+      <text x="298" y="90" font-size="9.5" fill="#b91c1c">TLS Termination · IP Pinning · Routing</text>
+
+      <!-- Cloudflare Tunnel -->
+      <rect x="296" y="104" width="190" height="62" rx="7" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"/>
+      <text x="305" y="122" font-size="10.3" font-weight="700" fill="#0f172a">Cloudflare Tunnel</text>
+      <text x="305" y="136" font-size="7.6" fill="#475569">CIDR Pin: $WARBASE_TUNNEL_TRUST_CIDR</text>
+      <text x="305" y="149" font-size="8.3" fill="#475569">Supplies verified CF-Connecting-IP</text>
+      <text x="305" y="161" font-size="8.3" fill="#991b1b">Terminates public HTTPS / WSS</text>
+
+      <!-- Nginx Gateway -->
+      <rect x="296" y="182" width="190" height="222" rx="7" fill="#ffffff" stroke="#dc2626" stroke-width="1.5"/>
+      <text x="305" y="200" font-size="10.3" font-weight="700" fill="#0f172a">Nginx Gateway Container</text>
+      <text x="305" y="213" font-size="8.3" class="t-mono" fill="#475569">warbase-server (:8081 host net)</text>
+
+      <rect x="304" y="222" width="174" height="44" rx="4" fill="#fff1f2" stroke="#fda4af"/>
+      <text x="311" y="236" font-size="9" font-weight="700" fill="#9f1239">Public Security Hardening</text>
+      <text x="311" y="248" font-size="8.1" fill="#475569">• / → 302 /colyseus/</text>
+      <text x="311" y="259" font-size="8.1" fill="#475569">• /admin,/monitor,/internal → 404</text>
+
+      <rect x="304" y="272" width="174" height="42" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+      <text x="311" y="286" font-size="9" font-weight="700" fill="#0f172a">Retired Go Guard</text>
+      <text x="311" y="298" font-size="8.1" fill="#475569">• /connect → 410 Gone</text>
+      <text x="311" y="309" font-size="8.1" fill="#475569">• Injects X-Warbase-Gateway-Token</text>
+
+      <rect x="304" y="320" width="174" height="36" rx="4" fill="#eff6ff" stroke="#93c5fd"/>
+      <text x="311" y="334" font-size="9" font-weight="700" fill="#1d4ed8">Static File Match</text>
+      <text x="311" y="347" font-size="8" fill="#475569">/colyseus/*.{html,js,wasm,pck,br,gz}</text>
+
+      <rect x="304" y="362" width="174" height="34" rx="4" fill="#ecfdf5" stroke="#6ee7b7"/>
+      <text x="311" y="376" font-size="9" font-weight="700" fill="#047857">API &amp; WS Room Proxy</text>
+      <text x="311" y="388" font-size="8.1" fill="#475569">Rewrite /colyseus/(.*) → /$1</text>
+
+      <!-- Dev bypass note -->
+      <rect x="286" y="428" width="210" height="78" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+      <text x="298" y="446" font-size="10" font-weight="700" fill="#0f172a">Local Dev Topology</text>
+      <text x="298" y="460" font-size="8.6" fill="#475569">make run-server → 0.0.0.0:8081</text>
+      <text x="298" y="473" font-size="8.6" fill="#475569">make run-godot → ws://localhost:8081</text>
+      <text x="298" y="486" font-size="8.6" fill="#475569">ENABLE_LOCAL_MONITOR=1 enables</text>
+      <text x="298" y="498" font-size="8.6" fill="#475569">/monitor/ &amp; /playground/ on 127.0.0.1</text>
+
+      <!-- COLUMN 3: ISOLATED WORKLOAD CONTAINERS -->
+      <!-- Web Static Container -->
+      <rect x="536" y="10" width="272" height="162" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+      <text x="548" y="30" font-size="11.5" font-weight="800" fill="#1e40af">3A. STATIC WEB CONTAINER</text>
+      <text x="548" y="44" font-size="9" class="t-mono" fill="#3b82f6">warbase-web (100.107.118.10:8083 → 8080)</text>
+      <rect x="546" y="54" width="252" height="106" rx="7" fill="#ffffff" stroke="#2563eb" stroke-width="1.3"/>
+      <text x="556" y="72" font-size="9.8" font-weight="700" fill="#0f172a">Nginx Static Asset Server (web.nginx.conf)</text>
+      <text x="556" y="87" font-size="8.3" fill="#475569">• Serves packaged Godot Web (candidate-static/)</text>
+      <text x="556" y="100" font-size="8.3" fill="#475569">• Pre-compressed .gz/.br sidecars (gzip_static on)</text>
+      <text x="556" y="113" font-size="8.2" fill="#475569">• COOP: same-origin-allow-popups · COEP: credentialless</text>
+      <text x="556" y="126" font-size="8.3" fill="#475569">• map-*.pck: gzip off + no-transform (fetch safe)</text>
+      <text x="556" y="139" font-size="8.3" fill="#475569">• index.html &amp; SDK .wasm: Cache-Control: no-cache</text>
+      <text x="556" y="152" font-size="8.3" fill="#475569">• Hashed engine-*/game-*.pck: immutable (1 year)</text>
+
+      <!-- Colyseus Combat Backend Container -->
+      <rect x="536" y="186" width="272" height="332" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
+      <text x="548" y="206" font-size="11.5" font-weight="800" fill="#065f46">3B. COLYSEUS COMBAT BACKEND</text>
+      <text x="548" y="220" font-size="9" class="t-mono" fill="#059669">warbase-colyseus-backend (:8082 → 8081)</text>
+
+      <rect x="546" y="230" width="252" height="72" rx="6" fill="#ffffff" stroke="#059669" stroke-width="1.3"/>
+      <text x="556" y="246" font-size="9.8" font-weight="700" fill="#0f172a">Express HTTP + Admission Gate</text>
+      <text x="556" y="260" font-size="8.2" fill="#475569">• POST /api/admission (15m HS256 JWT + proxy auth)</text>
+      <text x="556" y="272" font-size="8.2" fill="#475569">• GET /api/maps · GET /api/rooms · POST /api/rooms</text>
+      <text x="556" y="284" font-size="8.2" fill="#475569">• GET /health · /healthcheck · CORS for CrazyGames</text>
+      <text x="556" y="296" font-size="8.2" fill="#475569">• FixedWindowLimiter (30/min caller, 300/min global)</text>
+
+      <rect x="546" y="310" width="252" height="62" rx="6" fill="#ffffff" stroke="#059669" stroke-width="1.3"/>
+      <text x="556" y="326" font-size="9.8" font-weight="700" fill="#0f172a">Matchmaker &amp; Lobby Rooms</text>
+      <text x="556" y="340" font-size="8.3" fill="#475569">• "lobby" → AuthenticatedLobbyRoom (realtime list)</text>
+      <text x="556" y="352" font-size="8.3" fill="#475569">• "conquest_queue" → ConquestQueue (Quick Match)</text>
+      <text x="556" y="364" font-size="8.3" fill="#475569">• "battle" → BattleRoom (TDM / FFA / CONQUEST)</text>
+
+      <rect x="546" y="380" width="252" height="126" rx="6" fill="#ffffff" stroke="#059669" stroke-width="1.5"/>
+      <text x="556" y="396" font-size="9.8" font-weight="700" fill="#0f172a">60 Hz Authoritative Room Loop</text>
+      <text x="556" y="411" font-size="8.3" fill="#475569">• WebSocketTransport + MoveInput binary ring buffer</text>
+      <text x="556" y="423" font-size="8.3" fill="#475569">• WorldGeometry (10-float BVH) + CapsuleContact</text>
+      <text x="556" y="435" font-size="8.3" fill="#475569">• DroneFlight + VehicleSimulation + GrenadeSim</text>
+      <text x="556" y="447" font-size="8.3" fill="#475569">• BotSimulation (Yuka Fuzzy/Steering + A* Nav)</text>
+      <text x="556" y="459" font-size="8.3" fill="#475569">• Homing Missiles + DynamicSpatialIndex + Smoke</text>
+      <text x="556" y="471" font-size="8.3" fill="#475569">• 400 ms RewindView lag-comp + Directional Armor</text>
+      <text x="556" y="483" font-size="8.3" fill="#475569">• 20 Hz State Patches + StateView (240m/280m)</text>
+      <text x="556" y="497" font-size="8.1" fill="#047857" font-weight="600">Single-process in-memory (no Redis hop overhead)</text>
+
+      <!-- COLUMN 4: PRIVATE OPS, SECRETS & OPTIONAL REDIS -->
+      <rect x="844" y="10" width="226" height="236" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
+      <text x="856" y="30" font-size="11.2" font-weight="800" fill="#92400e">4. PRIVATE OPS (TAILSCALE)</text>
+      <text x="856" y="44" font-size="9" class="t-mono" fill="#b45309">100.107.118.10:8082 only</text>
+
+      <rect x="854" y="54" width="206" height="86" rx="6" fill="#ffffff" stroke="#d97706" stroke-width="1.3"/>
+      <text x="864" y="71" font-size="9.8" font-weight="700" fill="#0f172a">Admin &amp; Monitor Panels</text>
+      <text x="864" y="85" font-size="8.3" fill="#475569">• /admin/ (@colyseus/admin RBAC)</text>
+      <text x="864" y="97" font-size="8.3" fill="#475569">• /monitor/ (@colyseus/monitor)</text>
+      <text x="864" y="109" font-size="8.3" fill="#475569">• SQLite: /app/admin-data</text>
+      <text x="864" y="121" font-size="8.3" fill="#475569">• Blocks x-forwarded-prefix (404)</text>
+      <text x="864" y="133" font-size="8.3" fill="#475569">• 8h HttpOnly SameSite=Strict cookie</text>
+
+      <rect x="854" y="148" width="206" height="86" rx="6" fill="#ffffff" stroke="#d97706" stroke-width="1.3"/>
+      <text x="864" y="165" font-size="9.8" font-weight="700" fill="#0f172a">Loopback Metrics &amp; Telemetry</text>
+      <text x="864" y="179" font-size="8.3" fill="#475569">• GET /internal/metrics (Bearer auth)</text>
+      <text x="864" y="191" font-size="8.3" fill="#475569">• 2,048-sample tick p50/p95/p99</text>
+      <text x="864" y="203" font-size="8.3" fill="#475569">• Event loop delay + input backlog</text>
+      <text x="864" y="215" font-size="8.3" fill="#475569">• Phase timings (WARBASE_PERF_TRACE)</text>
+      <text x="864" y="227" font-size="8.3" fill="#475569">• RSS / Heap / Admission counters</text>
+
+      <!-- Secret Volumes -->
+      <rect x="844" y="260" width="226" height="122" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.3"/>
+      <text x="856" y="280" font-size="10.8" font-weight="800" fill="#334155">DOCKER SECRET VOLUMES</text>
+      <text x="856" y="298" font-size="8.5" class="t-mono" fill="#334155">warbase-admission-secrets</text>
+      <text x="864" y="311" font-size="8.2" fill="#64748b">→ ADMISSION_JWT_SECRET_FILE (HS256)</text>
+      <text x="856" y="328" font-size="8.5" class="t-mono" fill="#334155">warbase-gateway-secrets</text>
+      <text x="864" y="341" font-size="8.2" fill="#64748b">→ Shared X-Warbase-Gateway-Token</text>
+      <text x="856" y="358" font-size="8.5" class="t-mono" fill="#334155">warbase-admin-secrets / data</text>
+      <text x="864" y="371" font-size="8.2" fill="#64748b">→ Admin JWT, session key &amp; SQLite DB</text>
+
+      <!-- Optional Redis Cluster -->
+      <rect x="844" y="396" width="226" height="122" rx="10" fill="#f5f3ff" stroke="#c4b5fd" stroke-dasharray="5 3" stroke-width="1.5"/>
+      <text x="856" y="416" font-size="10.8" font-weight="800" fill="#5b21b6">OPTIONAL HORIZONTAL SCALE</text>
+      <text x="856" y="431" font-size="8.6" fill="#6d28d9">room-infrastructure.ts (REDIS_URL)</text>
+      <text x="856" y="449" font-size="8.4" fill="#475569">• @colyseus/redis-presence + driver</text>
+      <text x="856" y="463" font-size="8.4" fill="#475569">• Routes rooms across Node workers</text>
+      <text x="856" y="477" font-size="8.4" fill="#475569">• Distinct PUBLIC_ADDRESS per worker</text>
+      <text x="856" y="492" font-size="8.2" fill="#7c3aed" font-weight="600">Note: 1 BattleRoom is single-threaded;</text>
+      <text x="856" y="504" font-size="8.2" fill="#7c3aed" font-weight="600">omitted in Umbrel single-node prod.</text>
+
+      <!-- ARROWS -->
+      <path d="M 238 135 L 294 135" stroke="#dc2626" stroke-width="2" fill="none" marker-end="url(#arr-rose)"/>
+      <rect x="242" y="118" width="48" height="13" rx="3" fill="#ffffff"/>
+      <text x="266" y="128" text-anchor="middle" font-size="8" font-weight="700" fill="#991b1b">HTTPS/WSS</text>
+
+      <path d="M 238 335 L 267 335 L 267 150 L 294 150" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arr-blue)"/>
+      <rect x="259" y="226" width="16" height="58" rx="3" fill="#ffffff"/>
+      <text x="270" y="255" text-anchor="middle" font-size="8" font-weight="700" fill="#1d4ed8" transform="rotate(-90 270 255)">WSS / HTTPS</text>
+
+      <path d="M 391 166 L 391 180" stroke="#dc2626" stroke-width="2" fill="none" marker-end="url(#arr-rose)"/>
+
+      <path d="M 486 338 L 516 338 L 516 96 L 544 96" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arr-blue)"/>
+      <rect x="508" y="182" width="16" height="60" rx="3" fill="#ffffff"/>
+      <text x="519" y="212" text-anchor="middle" font-size="8.2" font-weight="700" fill="#1d4ed8" transform="rotate(-90 519 212)">Static Assets</text>
+
+      <path d="M 486 378 L 544 378" stroke="#059669" stroke-width="2.2" fill="none" marker-end="url(#arr-green)"/>
+      <rect x="494" y="362" width="42" height="13" rx="3" fill="#ffffff"/>
+      <text x="515" y="372" text-anchor="middle" font-size="8" font-weight="700" fill="#047857">API + WS</text>
+
+      <path d="M 854 110 L 826 110 L 826 252 L 800 252" stroke="#d97706" stroke-width="1.8" stroke-dasharray="4 2" fill="none" marker-end="url(#arr-amber)"/>
+      <rect x="818" y="150" width="16" height="54" rx="3" fill="#ffffff"/>
+      <text x="829" y="177" text-anchor="middle" font-size="7.8" font-weight="700" fill="#b45309" transform="rotate(-90 829 177)">Tailnet Only</text>
+
+      <path d="M 844 332 L 800 332" stroke="#475569" stroke-width="1.3" stroke-dasharray="3 2" fill="none" marker-end="url(#arr-dark)"/>
+      <path d="M 844 456 L 800 456" stroke="#7c3aed" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-purple)"/>
+    </svg>
+  </div>
+
+  <div class="callout-grid">
+    <div class="callout blue">
+      <strong>Where Godot Fits In</strong>
+      Godot 4.7 runs <b>only on the client</b> (Native desktop &amp; WebGL/WASM). It renders 3D scenes, captures raw mouse/keyboard, synthesizes audio, runs HUD/menus, executes client-side prediction &amp; interpolation, and exports map collision meshes offline.
+    </div>
+    <div class="callout green">
+      <strong>Where Colyseus Fits In</strong>
+      Node.js + Colyseus 0.18.10 is the <b>single source of gameplay truth</b>. It never launches headless Godot; instead it runs mirrored TypeScript physics at 60 Hz against exported BVH map triangles, manages bots/vehicles/missiles/conquest, and streams 20 Hz schema diffs.
+    </div>
+    <div class="callout rose">
+      <strong>Container &amp; Trust Isolation</strong>
+      Public traffic hits Nginx gateway (<code>:8081</code>), which splits static WASM/PCK files to <code>warbase-web</code> and API/WebSockets to <code>warbase-colyseus-backend</code>, stamps caller IP via pinned Cloudflare CIDR + <code>X-Warbase-Gateway-Token</code>, and blocks admin routes.
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================================= -->
+<!-- PAGE 2: INSIDE THE GODOT 4.7 GAME ENGINE                                -->
+<!-- ======================================================================= -->
+<section class="sheet" id="page-2">
+  <div class="sheet-header">
+    <div>
+      <div class="sheet-kicker">Sheet 2 of 5 · Game Engine Architecture</div>
+      <h1 class="sheet-title">Inside Godot 4.7: SceneTree, Rendering, Input, Audio, Maps &amp; Authority Switch</h1>
+    </div>
+    <div class="sheet-meta">
+      <code>warbase-godot/client/</code> · Main Scene: <code>res://scenes/Main.tscn</code><br>
+      Renderers: <code>mobile</code> (macOS) · <code>forward_plus</code> (Desktop) · <code>gl_compatibility</code> (Web)
+    </div>
+  </div>
+
+  <div class="diagram-wrap">
+    <svg viewBox="0 0 1076 520" xmlns="http://www.w3.org/2000/svg">
+      <!-- AUTOLOADS BAR -->
+      <rect x="6" y="6" width="1064" height="76" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+      <text x="18" y="24" font-size="10.5" font-weight="800" fill="#334155">GODOT AUTOLOAD SINGLETONS (project.godot · Always Active)</text>
+
+      <rect x="18" y="32" width="336" height="42" rx="5" fill="#eff6ff" stroke="#93c5fd"/>
+      <text x="26" y="47" font-size="9.5" font-weight="700" fill="#1e3a8a">GameState (GameState.gd)</text>
+      <text x="26" y="60" font-size="8.2" fill="#475569">GAME_PROTOCOL_VERSION=16 · 10 weapons · 4 chassis HP · URL resolver</text>
+      <text x="26" y="70" font-size="8.2" fill="#475569">Settings (user://settings.cfg) · Power cap (60 FPS active / 30 FPS unfocused)</text>
+
+      <rect x="366" y="32" width="290" height="42" rx="5" fill="#eff6ff" stroke="#93c5fd"/>
+      <text x="374" y="47" font-size="9.5" font-weight="700" fill="#1e3a8a">Audio (AudioManager.gd)</text>
+      <text x="374" y="60" font-size="8.2" fill="#475569">Procedural 16-bit PCM bank (22,050 Hz, 0 external .wav)</text>
+      <text x="374" y="70" font-size="8.2" fill="#475569">16-voice AudioStreamPlayer pool + platform mute lock</text>
+
+      <rect x="668" y="32" width="230" height="42" rx="5" fill="#fefce8" stroke="#fde047"/>
+      <text x="676" y="47" font-size="9.5" font-weight="700" fill="#854d0e">CrazySDK (CrazySDK.gd)</text>
+      <text x="676" y="60" font-size="8.2" fill="#713f12">JavaScriptBridge → window._warbaseCrazy</text>
+      <text x="676" y="70" font-size="8.2" fill="#713f12">Midgame ads · Invites · Happytime · Chat mute</text>
+
+      <rect x="910" y="32" width="148" height="42" rx="5" fill="#f5f3ff" stroke="#c4b5fd"/>
+      <text x="918" y="47" font-size="9.5" font-weight="700" fill="#5b21b6">_ColyseusPoller</text>
+      <text x="918" y="60" font-size="8.2" fill="#475569">Auto-added to SceneTree.root</text>
+      <text x="918" y="70" font-size="8.2" fill="#475569">Calls Colyseus.poll() / frame</text>
+
+      <!-- MAIN ORCHESTRATOR & UI -->
+      <rect x="6" y="94" width="268" height="418" rx="9" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+      <text x="18" y="114" font-size="11" font-weight="800" fill="#1e40af">MAIN ORCHESTRATOR &amp; UI</text>
+      <text x="18" y="128" font-size="8.8" fill="#3b82f6">Main.gd (Phase: MENU / PLAYING / PAUSED / DEAD)</text>
+
+      <rect x="18" y="138" width="244" height="82" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="28" y="154" font-size="9.6" font-weight="700" fill="#0f172a">Main.gd Lifecycle &amp; Scaling</text>
+      <text x="28" y="168" font-size="8.2" fill="#475569">• Raw mouse: Input.use_accumulated_input = false</text>
+      <text x="28" y="180" font-size="8.2" fill="#475569">• Render policy: MetalFX (Mac) / FSR 1 (Win/Linux)</text>
+      <text x="28" y="192" font-size="8.2" fill="#475569">• WebRenderBudget.gd scales 3D target only</text>
+      <text x="28" y="204" font-size="8.2" fill="#475569">• Emits state_meta @ 30 Hz + grenade preview</text>
+      <text x="28" y="216" font-size="8.2" fill="#475569">• Loads OfficialProbe.gd if qa_official=1</text>
+
+      <rect x="18" y="228" width="244" height="94" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="28" y="244" font-size="9.6" font-weight="700" fill="#0f172a">WarMenu (MainMenu.gd + OperatorMenu)</text>
+      <text x="28" y="258" font-size="8.2" fill="#475569">• 7 PLAYABLE_MAPS + Time (dawn/noon/dusk/overcast)</text>
+      <text x="28" y="270" font-size="8.2" fill="#475569">• LobbyAdapter.gd → live "lobby" room updates</text>
+      <text x="28" y="282" font-size="8.2" fill="#475569">• MatchQueue.gd → "conquest_queue" quick match</text>
+      <text x="28" y="294" font-size="8.2" fill="#475569">• OperatorMenu: 4 chassis + primary/sec/tert + grenade</text>
+      <text x="28" y="306" font-size="8.2" fill="#475569">• StarWarsIntro.gd briefing screen (skipped in QA)</text>
+
+      <rect x="18" y="330" width="244" height="98" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="28" y="346" font-size="9.6" font-weight="700" fill="#0f172a">HUD &amp; Tactical Map (HUD.gd / TacticalMap)</text>
+      <text x="28" y="360" font-size="8.2" fill="#475569">• Crosshair bloom, hitmarkers, damage direction</text>
+      <text x="28" y="372" font-size="8.2" fill="#475569">• Missile lock threat warning &amp; thermal shader</text>
+      <text x="28" y="384" font-size="8.2" fill="#475569">• ALL / TEAM Chat + Scoreboard (Tab)</text>
+      <text x="28" y="396" font-size="8.2" fill="#475569">• ObjectiveMarkers.gd (3D→2D A–D flags)</text>
+      <text x="28" y="408" font-size="8.2" fill="#475569">• TacticalMap [M]: on-demand ortho SubViewport</text>
+      <text x="28" y="420" font-size="8.2" fill="#475569">• Manual redeploy loadout editor on death screen</text>
+
+      <rect x="18" y="436" width="244" height="66" rx="6" fill="#f8fafc" stroke="#64748b"/>
+      <text x="28" y="452" font-size="9.5" font-weight="700" fill="#0f172a">MapDownload.gd (Web Lazy Loader)</text>
+      <text x="28" y="466" font-size="8.1" fill="#475569">• Checks optional-maps.json (football/canyon/mil_base)</text>
+      <text x="28" y="478" font-size="8.1" fill="#475569">• Downloads &amp; SHA-256 verifies map-&lt;id&gt;-&lt;hash&gt;.pck</text>
+      <text x="28" y="490" font-size="8.1" fill="#475569">• Mounts via ProjectSettings.load_resource_pack()</text>
+
+      <!-- 3D WORLD NODE TREE -->
+      <rect x="290" y="94" width="522" height="418" rx="9" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+      <text x="302" y="114" font-size="11" font-weight="800" fill="#0f172a">3D WORLD NODE TREE (Main/World · PROCESS_MODE_PAUSABLE)</text>
+      <text x="302" y="128" font-size="8.8" fill="#475569">Visuals, Godot PhysicsDirectSpaceState3D Raycasts, Camera &amp; Pooled Particle/Tracer Effects</text>
+
+      <!-- MapBuilder -->
+      <rect x="302" y="138" width="244" height="106" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="312" y="155" font-size="9.6" font-weight="700" fill="#1e3a8a">MapBuilder (MapBuilder.gd)</text>
+      <text x="312" y="169" font-size="8.2" fill="#475569">• Loads .glb / .scn scenes + directional daylight sky</text>
+      <text x="312" y="181" font-size="8.2" fill="#475569">• Builds StaticBody3D trimesh/box colliders (Layer 1)</text>
+      <text x="312" y="193" font-size="8.2" fill="#475569">  used for camera sweep, hitscan raycast, dust rays</text>
+      <text x="312" y="205" font-size="8.2" fill="#475569">• Spawns CombatJeep VehicleBody3D nodes (frozen</text>
+      <text x="312" y="217" font-size="8.2" fill="#475569">  online, driven by ColyseusVehiclePrediction)</text>
+      <text x="312" y="229" font-size="8.2" fill="#475569">• Football Stadium: separate backface render mesh</text>
+
+      <!-- Local WarPlayer -->
+      <rect x="556" y="138" width="244" height="146" rx="6" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/>
+      <text x="566" y="155" font-size="9.6" font-weight="700" fill="#1e3a8a">Local Player (Player.gd / CharacterBody3D)</text>
+      <text x="566" y="169" font-size="8.2" fill="#475569">• Camera3D chase rig + sphere-cast wall avoidance</text>
+      <text x="566" y="181" font-size="8.2" fill="#475569">• apply_look(): yaw/pitch + ADS zoom + recoil springs</text>
+      <text x="566" y="193" font-size="8.2" fill="#475569">• DroneVisual: procedural chassis + 4-corner</text>
+      <text x="566" y="205" font-size="8.2" fill="#475569">  raycasts (cosmetic pitch / roll / suspension)</text>
+      <text x="566" y="217" font-size="8.2" fill="#475569">• Abilities [F/C/X]: Smoke, Nitro, Flares, Airbrake</text>
+      <rect x="564" y="224" width="228" height="52" rx="4" fill="#f5f3ff" stroke="#c4b5fd"/>
+      <text x="570" y="238" font-size="8.3" font-weight="700" fill="#5b21b6">Online vs Practice Physics Split:</text>
+      <text x="570" y="250" font-size="8" fill="#475569">Online: colyseus_authoritative_sim=true → skips</text>
+      <text x="570" y="260" font-size="8" fill="#475569">local integration; ColyseusNetwork writes pose.</text>
+      <text x="570" y="270" font-size="8" fill="#475569">Practice: calls DroneFlight.step() locally.</text>
+
+      <!-- WeaponSystem -->
+      <rect x="302" y="254" width="244" height="122" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="312" y="271" font-size="9.6" font-weight="700" fill="#1e3a8a">WeaponSystem (WeaponSystem.gd)</text>
+      <text x="312" y="285" font-size="8.2" fill="#475569">• Dual raycast: camera→aim_point, then muzzle→aim</text>
+      <text x="312" y="297" font-size="8.2" fill="#475569">  (collision_mask = 1|4; skips Layer 2 capsules)</text>
+      <text x="312" y="309" font-size="8.2" fill="#475569">• Dual-fire primary + offhand mount support</text>
+      <text x="312" y="321" font-size="8.2" fill="#475569">• Missile lock-on scanner (AIM-9X / AGM-114K)</text>
+      <text x="312" y="333" font-size="8.2" fill="#475569">• Zero-alloc pools: 64 tracers, 24 sparks, 8 dust,</text>
+      <text x="312" y="345" font-size="8.2" fill="#475569">  16 casings, 32 decals, muzzle flash shader</text>
+      <text x="312" y="357" font-size="8.2" fill="#475569">• Reconciles server ammo &amp; offhand reload state</text>
+      <text x="312" y="369" font-size="8.2" fill="#475569">• Prewarms WebGL shaders on first frame</text>
+
+      <!-- MultiplayerManager + WarRemote -->
+      <rect x="556" y="294" width="244" height="134" rx="6" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
+      <text x="566" y="311" font-size="9.6" font-weight="700" fill="#5b21b6">MultiplayerManager + WarRemote</text>
+      <text x="566" y="325" font-size="8.2" fill="#475569">• Spawns/removes WarRemote per player/bot</text>
+      <text x="566" y="337" font-size="8.2" fill="#475569">• 1,000 µs/frame staggered visual build queue:</text>
+      <text x="566" y="349" font-size="8.2" fill="#475569">  instant box fallback → Stage 0/1/2 mesh upgrade</text>
+      <text x="566" y="361" font-size="8.2" fill="#475569">• 3-tier LOD (0/48m/125m) + camera frustum cull</text>
+      <text x="566" y="373" font-size="8.2" fill="#475569">• Coarse Layer-4 Area3D sphere (r=0.45 m) hitbox</text>
+      <text x="566" y="385" font-size="8.2" fill="#475569">• Calls net.prepare_remote_poses_for_frame()</text>
+      <text x="566" y="397" font-size="8.2" fill="#475569">• Renders predicted/authoritative grenades &amp;</text>
+      <text x="566" y="409" font-size="8.2" fill="#475569">  missiles via ProjectilePrediction.views()</text>
+      <text x="566" y="421" font-size="8.2" fill="#475569">• AudioStreamPlayer3D spatial remote engines</text>
+
+      <!-- DroneVisual & Effects -->
+      <rect x="302" y="386" width="244" height="116" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="312" y="403" font-size="9.6" font-weight="700" fill="#1e3a8a">DroneVisual &amp; DroneCombatEffects</text>
+      <text x="312" y="417" font-size="8.2" fill="#475569">• Procedural chassis: quad/heli, wing, wheels, tracked</text>
+      <text x="312" y="429" font-size="8.2" fill="#475569">• DronePayloadBuilder mounts 10 weapon models</text>
+      <text x="312" y="441" font-size="8.2" fill="#475569">• Thermal signature group (DroneThermal.gdshader)</text>
+      <text x="312" y="453" font-size="8.2" fill="#475569">• Critical hull smoke (&lt;25% HP), crash physics,</text>
+      <text x="312" y="465" font-size="8.2" fill="#475569">  flares, thermal smoke screens, ground dust</text>
+      <text x="312" y="477" font-size="8.2" fill="#475569">• DroneVisualResources prewarms shared meshes/mats</text>
+      <text x="312" y="491" font-size="8.1" fill="#047857" font-weight="600">Visual layer is strictly decoupled from hit sphere</text>
+
+      <!-- Practice BotManager -->
+      <rect x="556" y="438" width="244" height="64" rx="6" fill="#f8fafc" stroke="#64748b" stroke-dasharray="4 3"/>
+      <text x="566" y="455" font-size="9.4" font-weight="700" fill="#334155">Local BotManager (Practice Only)</text>
+      <text x="566" y="469" font-size="8.1" fill="#475569">• target_count=0 in online matches (disabled)</text>
+      <text x="566" y="481" font-size="8.1" fill="#475569">• Offline: 7 WarBot nodes + squad pincer/flank</text>
+      <text x="566" y="493" font-size="8.1" fill="#475569">  alerts + gunfire hearing stimuli</text>
+
+      <!-- NET ADAPTER PANEL (RIGHT COLUMN) -->
+      <rect x="828" y="94" width="242" height="418" rx="9" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5"/>
+      <text x="840" y="114" font-size="11" font-weight="800" fill="#5b21b6">NETCODE ADAPTER LAYER</text>
+      <text x="840" y="128" font-size="8.8" fill="#7c3aed">Main/Net (PROCESS_MODE_ALWAYS)</text>
+
+      <rect x="840" y="138" width="218" height="122" rx="6" fill="#ffffff" stroke="#7c3aed" stroke-width="1.4"/>
+      <text x="850" y="155" font-size="9.3" font-weight="700" fill="#5b21b6">WarColyseusNetwork (ColyseusNetwork)</text>
+      <text x="850" y="169" font-size="8.1" fill="#475569">• Extends WarNetwork abstract signal API</text>
+      <text x="850" y="181" font-size="8.1" fill="#475569">• Owns Colyseus.Client, Room, InputHandle,</text>
+      <text x="850" y="193" font-size="8.1" fill="#475569">  Predict, Reconciler, Callbacks</text>
+      <text x="850" y="205" font-size="8.1" fill="#475569">• Manages 14s client reconnect window</text>
+      <text x="850" y="217" font-size="8.1" fill="#475569">• Incremental dirty Schema → Dict cache</text>
+      <text x="850" y="229" font-size="8.1" fill="#475569">• Releases held keys on window focus loss</text>
+      <text x="850" y="241" font-size="8.1" fill="#475569">• Writes local_reconciler pose to Player</text>
+      <text x="850" y="253" font-size="8.1" fill="#475569">  and active CombatJeep every frame</text>
+
+      <rect x="840" y="270" width="218" height="114" rx="6" fill="#ffffff" stroke="#d97706" stroke-width="1.3"/>
+      <text x="850" y="287" font-size="9.5" font-weight="700" fill="#92400e">Mirrored Client Solvers</text>
+      <text x="850" y="301" font-size="8.1" fill="#475569">• ColyseusWorldGeometry.gd (BVH *.json.gz)</text>
+      <text x="850" y="313" font-size="8.1" fill="#475569">• CapsuleContact.gd (Voronoi features)</text>
+      <text x="850" y="325" font-size="8.1" fill="#475569">• DroneFlight.gd (4 chassis physics)</text>
+      <text x="850" y="337" font-size="8.1" fill="#475569">• ColyseusVehiclePrediction.gd (car sim)</text>
+      <text x="850" y="349" font-size="8.1" fill="#475569">• GrenadeBallistics.gd (120 Hz substeps)</text>
+      <text x="850" y="361" font-size="8.1" fill="#475569">• Exact move &amp; ray memoization caches</text>
+      <text x="850" y="375" font-size="8.1" fill="#b45309" font-weight="600">1:1 Parity with TypeScript Server</text>
+
+      <rect x="840" y="394" width="218" height="108" rx="6" fill="#ffffff" stroke="#7c3aed"/>
+      <text x="850" y="411" font-size="9.5" font-weight="700" fill="#5b21b6">Colyseus GDExtension v0.18.9</text>
+      <text x="850" y="425" font-size="8.1" fill="#475569">• C/C++ Native &amp; WASM WebSocket/HTTP</text>
+      <text x="850" y="437" font-size="8.1" fill="#475569">• Input Reflection &amp; Delta Wire Encoder</text>
+      <text x="850" y="449" font-size="8.1" fill="#475569">• Rollback / Replay Reconciler + Smooth</text>
+      <text x="850" y="461" font-size="8.1" fill="#475569">• Clock RTT / Jitter / render_now() Est.</text>
+      <text x="850" y="473" font-size="8.1" fill="#475569">• Predict.spawns (ProjectilePrediction.gd)</text>
+      <text x="850" y="485" font-size="8.1" fill="#475569">• ColyseusSchema.gd Schema Definitions</text>
+      <text x="850" y="497" font-size="8" fill="#6d28d9">Local Patch: room-lifetime-v1</text>
+
+      <!-- CONNECTOR ARROWS -->
+      <path d="M 262 175 L 300 175" stroke="#2563eb" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)"/>
+      <path d="M 262 375 L 282 375 L 282 315 L 300 315" stroke="#2563eb" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)"/>
+      <path d="M 546 315 L 554 315" stroke="#2563eb" stroke-width="1.5" fill="none" marker-end="url(#arr-blue)"/>
+      <path d="M 800 205 L 838 205" stroke="#7c3aed" stroke-width="1.8" fill="none" marker-end="url(#arr-purple)"/>
+      <path d="M 838 355 L 802 355" stroke="#7c3aed" stroke-width="1.8" fill="none" marker-end="url(#arr-purple)"/>
+      <path d="M 949 260 L 949 268" stroke="#d97706" stroke-width="1.6" fill="none" marker-end="url(#arr-amber)"/>
+      <path d="M 949 384 L 949 392" stroke="#7c3aed" stroke-width="1.6" fill="none" marker-end="url(#arr-purple)"/>
+    </svg>
+  </div>
+
+  <div class="callout-grid">
+    <div class="callout blue">
+      <strong>Engine Responsibility Boundary</strong>
+      Godot does <b>not</b> use <code>MultiplayerAPI</code>, <code>ENet</code>, or headless Godot on the server. Godot owns visuals, 3D scene graph, camera/optics, spatial audio, UI, client-side physics raycasts for aiming/cosmetics, and WASM/native export.
+    </div>
+    <div class="callout purple">
+      <strong>How Colyseus Drives Godot Nodes</strong>
+      Online, <code>Player.gd</code> disables Godot physics interpolation and skips <code>DroneFlight.step()</code>. Instead, <code>ColyseusNetwork._process()</code> pumps <code>Predict.tick()</code>, runs the SDK reconciler, and writes poses directly to <code>WarPlayer</code>, <code>CombatJeep</code>, and <code>WarRemote</code>.
+    </div>
+    <div class="callout amber">
+      <strong>Frame-Budget &amp; Web Engineering</strong>
+      To prevent WebGL stalls in large rooms, <code>MultiplayerManager</code> caps remote mesh construction at <code>1000 µs/frame</code>, <code>WeaponSystem</code> pools all tracers/casings/sparks and prewarms shaders, and <code>AudioManager</code> synthesizes all PCM audio in RAM.
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================================= -->
+<!-- PAGE 3: NETCODE & TWIN-ENGINE DETERMINISTIC PHYSICS PARITY              -->
+<!-- ======================================================================= -->
+<section class="sheet" id="page-3">
+  <div class="sheet-header">
+    <div>
+      <div class="sheet-kicker">Sheet 3 of 5 · Netcode Deep Dive &amp; Twin-Engine Physics</div>
+      <h1 class="sheet-title">Authoritative 60 Hz Loop, Client Prediction, Rewind, StateView &amp; Shared BVH Parity</h1>
+    </div>
+    <div class="sheet-meta">
+      Input Tick: <strong>60 Hz</strong> · Schema Patch: <strong>20 Hz</strong> (opt. 30 Hz)<br>
+      Rewind Window: <strong>400 ms</strong> · Transport: <strong>WebSockets</strong>
+    </div>
+  </div>
+
+  <div class="diagram-wrap">
+    <svg viewBox="0 0 1076 520" xmlns="http://www.w3.org/2000/svg">
+      <!-- LEFT: CLIENT PREDICTION ENGINE -->
+      <rect x="6" y="8" width="322" height="404" rx="9" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5"/>
+      <text x="18" y="28" font-size="10.8" font-weight="800" fill="#5b21b6">CLIENT PREDICTION &amp; SMOOTHING (GODOT + SDK)</text>
+
+      <!-- Input Sampling -->
+      <rect x="16" y="38" width="302" height="78" rx="6" fill="#ffffff" stroke="#7c3aed"/>
+      <text x="26" y="54" font-size="9.6" font-weight="700" fill="#0f172a">1. Fixed-Cadence Input Staging (InputHandle)</text>
+      <text x="26" y="68" font-size="8.1" fill="#475569">• predictor.tick() returns steps_due (matched to 60 Hz)</text>
+      <text x="26" y="80" font-size="8.1" fill="#475569">• Stages MoveInput: move_x/y/z, yaw, pitch, jump, sprint,</text>
+      <text x="26" y="92" font-size="8.1" fill="#475569">  crouch, mobility_index, vehicle_throttle/steer/brake/gear</text>
+      <text x="26" y="104" font-size="8.1" fill="#5b21b6">• input_handle.send() delta-encodes &amp; tags sequence seq</text>
+
+      <!-- Dual Reconciler -->
+      <rect x="16" y="126" width="302" height="106" rx="6" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
+      <text x="26" y="142" font-size="9.6" font-weight="700" fill="#5b21b6">2. Rollback &amp; Replay Reconciler (Dual Mode)</text>
+      <text x="26" y="156" font-size="7.9" fill="#475569">• On Foot: predictor.reconciler(player, [x,y,z,vx,vy,vz])</text>
+      <text x="26" y="168" font-size="8.1" fill="#475569">  Callback: _predict_infantry_step → DroneFlight.step()</text>
+      <text x="26" y="180" font-size="8.1" fill="#475569">• Driving: predictor.sim(world:{player, CAR_0..N})</text>
+      <text x="26" y="192" font-size="8.1" fill="#475569">  Callback: _predict_composite_step → VehiclePrediction</text>
+      <text x="26" y="204" font-size="8.1" fill="#475569">• On patch arrival: resets to server state at ack_input_seq,</text>
+      <text x="26" y="216" font-size="8.1" fill="#475569">  replays unacked inputs, smooths error (80ms / snap 1.5m)</text>
+      <text x="26" y="227" font-size="7.9" fill="#6d28d9">Exact-match move &amp; ray caches avoid duplicate BVH replays</text>
+
+      <!-- Remote Entity LERP -->
+      <rect x="16" y="242" width="302" height="74" rx="6" fill="#ffffff" stroke="#7c3aed"/>
+      <text x="26" y="258" font-size="9.6" font-weight="700" fill="#0f172a">3. Remote Actor Interpolation (Predict.attach_all)</text>
+      <text x="26" y="272" font-size="8.1" fill="#475569">• Attached to "players" (excluding local player): LERP mode</text>
+      <text x="26" y="284" font-size="8.1" fill="#475569">• Interpolates x, y, z, yaw (angle wrap), pitch at</text>
+      <text x="26" y="296" font-size="8.1" fill="#475569">  room.clock.render_now() + advances animation_time</text>
+      <text x="26" y="308" font-size="8.1" fill="#475569">• Cached once/frame by prepare_remote_poses_for_frame()</text>
+
+      <!-- Optimistic Projectiles + Incremental Callbacks -->
+      <rect x="16" y="326" width="302" height="76" rx="6" fill="#ffffff" stroke="#7c3aed"/>
+      <text x="26" y="342" font-size="9.6" font-weight="700" fill="#0f172a">4. Optimistic Spawns &amp; Dirty State Cache</text>
+      <text x="26" y="356" font-size="8.1" fill="#475569">• Predict.spawns: immediate local grenade/missile correlated</text>
+      <text x="26" y="368" font-size="8.1" fill="#475569">  to server ProjectileState by (owner, request_id), 850ms TTL</text>
+      <text x="26" y="380" font-size="8.1" fill="#475569">• Colyseus.Callbacks on_add/on_change/on_remove marks</text>
+      <text x="26" y="392" font-size="8.1" fill="#475569">  only changed entities dirty before converting to Dicts</text>
+
+      <!-- CENTER: WIRE PROTOCOL -->
+      <rect x="352" y="8" width="282" height="404" rx="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+      <text x="364" y="28" font-size="10.8" font-weight="800" fill="#0f172a">WIRE PROTOCOL (WEBSOCKETS)</text>
+      <text x="364" y="42" font-size="8.6" fill="#475569">Reflected Input · Schema v5 · StateView · Events</text>
+
+      <!-- Upstream Client -> Server -->
+      <rect x="362" y="54" width="262" height="114" rx="6" fill="#ffffff" stroke="#2563eb" stroke-width="1.4"/>
+      <text x="372" y="71" font-size="9.5" font-weight="700" fill="#1d4ed8">Client → Server (Upstream)</text>
+      <text x="372" y="86" font-size="8.2" fill="#0f172a" font-weight="700">60 Hz Reflected Input Frame (MoveInput):</text>
+      <text x="372" y="98" font-size="8" fill="#475569">move_x/y/z, yaw, pitch, jump, sprint, crouch,</text>
+      <text x="372" y="109" font-size="8" fill="#475569">mobility_index, vehicle_* + index/generation</text>
+      <text x="372" y="124" font-size="8.2" fill="#0f172a" font-weight="700">Event Messages (Rate-Limited per second):</text>
+      <text x="372" y="136" font-size="8" fill="#475569">fire (36/s) · state_meta (20/s) · switch (8/s)</text>
+      <text x="372" y="148" font-size="8" fill="#475569">vehicle_seat (8/s) · reload/deploy_smoke (6/s)</text>
+      <text x="372" y="160" font-size="8" fill="#475569">loadout (4/s) · grenade (4/s) · respawn (3/s) · chat</text>
+
+      <!-- Downstream Schema -->
+      <rect x="362" y="178" width="262" height="132" rx="6" fill="#ffffff" stroke="#059669" stroke-width="1.4"/>
+      <text x="372" y="195" font-size="9.5" font-weight="700" fill="#047857">Server → Client: BattleState (20 Hz Patches)</text>
+      <text x="372" y="210" font-size="8" fill="#475569">• Root: protocol_version(16), map_name, mode,</text>
+      <text x="372" y="221" font-size="8" fill="#475569">  time_of_day, score_a/b, tickets_a/b, winner</text>
+      <text x="372" y="234" font-size="8" fill="#475569">• Maps: players, vehicles, objectives,</text>
+      <text x="372" y="245" font-size="8" fill="#475569">  grenade_projectiles, missile_projectiles</text>
+      <rect x="370" y="252" width="246" height="50" rx="4" fill="#ecfdf5" stroke="#6ee7b7"/>
+      <text x="376" y="265" font-size="8" font-weight="700" fill="#065f46">StateView Bandwidth &amp; Privacy Tags:</text>
+      <text x="376" y="277" font-size="7.7" fill="#475569">TAG 2 (PRIVATE): ammo, reserve, grenades, ack_seq</text>
+      <text x="376" y="288" font-size="7.7" fill="#475569">TAG 1 (PRESENT.): anim, weapon, payloads (240/280m)</text>
+      <text x="376" y="298" font-size="7.7" fill="#475569">.fullStateOnly(): qx, qy, qz, qw (join only; rewind)</text>
+
+      <!-- Downstream Spatial Events -->
+      <rect x="362" y="320" width="262" height="82" rx="6" fill="#ffffff" stroke="#059669"/>
+      <text x="372" y="337" font-size="9.5" font-weight="700" fill="#047857">Server → Client: Spatial &amp; Direct Events</text>
+      <text x="372" y="352" font-size="8" fill="#475569">• Spatial (120–200m radius + priority actors):</text>
+      <text x="372" y="364" font-size="7.9" fill="#475569">  fire, damage, explosion, grenade, smoke_screen,</text>
+      <text x="372" y="376" font-size="7.9" fill="#475569">  missile_launch, missile_impact, vehicle_impact</text>
+      <text x="372" y="390" font-size="8" fill="#475569">• Direct: identity, hit_confirmed, kill_confirmed,</text>
+      <text x="372" y="400" font-size="7.9" fill="#475569">  missile_lock (10Hz), payload_ammo, respawn, chat</text>
+
+      <!-- RIGHT: SERVER 60 HZ SIMULATION -->
+      <rect x="658" y="8" width="412" height="404" rx="9" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
+      <text x="670" y="28" font-size="10.8" font-weight="800" fill="#065f46">SERVER AUTHORITATIVE SIMULATION (BattleRoom.ts · 60 Hz)</text>
+
+      <!-- Tick Pipeline Steps -->
+      <rect x="668" y="38" width="392" height="72" rx="6" fill="#ffffff" stroke="#059669"/>
+      <text x="678" y="54" font-size="9.5" font-weight="700" fill="#0f172a">Phase 1: Jitter-Resilient Input Consumption (MoveInput)</text>
+      <text x="678" y="68" font-size="8" fill="#475569">• Buffer max 64; backlog cap MAX_PENDING=10 (drops oldest via next())</text>
+      <text x="678" y="80" font-size="8" fill="#475569">• Short gap (&lt;8 ticks): banks up to 6 catchup steps (no phantom braking)</text>
+      <text x="678" y="92" font-size="8" fill="#475569">• Burst (≥4 pending or banked debt): drains 2 steps/tick → stepDroneFlight()</text>
+      <text x="678" y="104" font-size="8" fill="#475569">• Stale vehicle seat generation fenced via inputIsFromStaleVehicleSeat()</text>
+
+      <rect x="668" y="118" width="192" height="84" rx="6" fill="#ffffff" stroke="#059669"/>
+      <text x="678" y="134" font-size="9.4" font-weight="700" fill="#0f172a">Phase 2: Vehicles</text>
+      <text x="678" y="148" font-size="8" fill="#475569">• VehicleSimulation (CAR_0..N)</text>
+      <text x="678" y="160" font-size="8" fill="#475569">• 5-ray chassis + wall slide</text>
+      <text x="678" y="172" font-size="8" fill="#475569">• Roadkills (&gt;5 m/s) + 20s respawn</text>
+      <text x="678" y="184" font-size="8" fill="#475569">• Seat epoch bump on exit/death</text>
+      <text x="678" y="196" font-size="8" fill="#475569">• Syncs driver pose to schema</text>
+
+      <rect x="868" y="118" width="192" height="84" rx="6" fill="#ffffff" stroke="#059669"/>
+      <text x="878" y="134" font-size="9.4" font-weight="700" fill="#0f172a">Phase 3: AI Bots (≤7)</text>
+      <text x="878" y="148" font-size="8" fill="#475569">• Auto-fills 8 - humans per room</text>
+      <text x="878" y="160" font-size="8" fill="#475569">• Yuka FuzzyBrain → 5 states</text>
+      <text x="878" y="172" font-size="8" fill="#475569">• Baked A* NavGraph (prewarmed)</text>
+      <text x="878" y="184" font-size="8" fill="#475569">• Yuka Steering + drone flight</text>
+      <text x="878" y="196" font-size="8" fill="#475569">• First-shot grace + smoke cover</text>
+
+      <rect x="668" y="210" width="192" height="88" rx="6" fill="#ffffff" stroke="#059669"/>
+      <text x="678" y="226" font-size="9.4" font-weight="700" fill="#0f172a">Phase 4: Grenades &amp; Smoke</text>
+      <text x="678" y="240" font-size="8" fill="#475569">• 120 Hz substeps + 7-ray sweep</text>
+      <text x="678" y="252" font-size="8" fill="#475569">• Frag (3s, 8.5m) / Impact (1.8s, 5.5m)</text>
+      <text x="678" y="264" font-size="8" fill="#475569">• LOS blast damage (4x to cars)</text>
+      <text x="678" y="276" font-size="8" fill="#475569">• SmokeZone (14m, 6.5s): decoys</text>
+      <text x="678" y="288" font-size="8" fill="#475569">  missiles &amp; breaks target lock</text>
+
+      <rect x="868" y="210" width="192" height="88" rx="6" fill="#ffffff" stroke="#059669"/>
+      <text x="878" y="226" font-size="9.4" font-weight="700" fill="#0f172a">Phase 5: Missiles &amp; Conquest</text>
+      <text x="878" y="240" font-size="8" fill="#475569">• DynamicSpatialIndex (32m hash,</text>
+      <text x="878" y="252" font-size="8" fill="#475569">  zero-alloc generation stamp)</text>
+      <text x="878" y="264" font-size="8" fill="#475569">• AIM-9X / AGM-114 60° homing</text>
+      <text x="878" y="276" font-size="8" fill="#475569">• Conquest A–D: 6s/12s cap,</text>
+      <text x="878" y="288" font-size="8" fill="#475569">  500 tickets + majority bleed</text>
+
+      <rect x="668" y="306" width="392" height="96" rx="6" fill="#ffffff" stroke="#059669" stroke-width="1.5"/>
+      <text x="678" y="322" font-size="9.5" font-weight="700" fill="#065f46">Hitscan Rewind (400 ms) &amp; Directional Armor (on "fire")</text>
+      <text x="678" y="336" font-size="8" fill="#475569">• allowRewindState snapshots x,y,z,quat,pitch + anim,hp every tick</text>
+      <text x="678" y="348" font-size="8" fill="#475569">• Rewinds victims to shooter's lastSeenBy() → traceDroneHit (r=0.45m)</text>
+      <text x="678" y="360" font-size="8" fill="#475569">• Verifies static map rayBlocked() &amp; VehicleSimulation.blocksRay()</text>
+      <text x="678" y="372" font-size="8" fill="#475569">• Tracked/Wheels armor: Front 60° = 0.75x (deflect) · Rear 60° = 1.5x (crit)</text>
+      <text x="678" y="384" font-size="8" fill="#475569">  · Plunging top-attack (&gt;35° down) bypasses directional multiplier</text>
+      <text x="678" y="396" font-size="8" fill="#047857" font-weight="600">Legacy client "hit" message is ignored (no-op); server owns all damage.</text>
+
+      <!-- BOTTOM: SHARED DETERMINISTIC PHYSICS & GEOMETRY FOUNDATION -->
+      <rect x="6" y="424" width="1064" height="88" rx="9" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.6"/>
+      <text x="18" y="443" font-size="11" font-weight="800" fill="#92400e">TWIN-ENGINE DETERMINISTIC GEOMETRY &amp; PHYSICS PARITY FOUNDATION</text>
+      <text x="18" y="458" font-size="8.8" fill="#78350f">Both GDScript (Godot Client) and TypeScript (Colyseus Server) execute identical math over identical baked BVH collision data:</text>
+
+      <rect x="18" y="466" width="256" height="38" rx="5" fill="#ffffff" stroke="#d97706"/>
+      <text x="26" y="481" font-size="9" font-weight="700" fill="#92400e">1. Shared Baked Map BVH (*.json.gz)</text>
+      <text x="26" y="494" font-size="8" fill="#475569">Godot StaticBody3D → 10-float AABB BVH + Spawns</text>
+
+      <rect x="284" y="466" width="256" height="38" rx="5" fill="#ffffff" stroke="#d97706"/>
+      <text x="292" y="481" font-size="9" font-weight="700" fill="#92400e">2. Capsule-Triangle Contact Solver</text>
+      <text x="292" y="494" font-size="8" fill="#475569">Voronoi tests · 8mm skin · 0.45–0.58m step · 1mm snap</text>
+
+      <rect x="550" y="466" width="256" height="38" rx="5" fill="#ffffff" stroke="#d97706"/>
+      <text x="558" y="481" font-size="9" font-weight="700" fill="#92400e">3. Flight &amp; Vehicle Solvers (1:1 Port)</text>
+      <text x="558" y="494" font-size="8" fill="#475569">DroneFlight (quad/heli/wing/wheels/tracked) + Jeep</text>
+
+      <rect x="816" y="466" width="242" height="38" rx="5" fill="#ffffff" stroke="#d97706"/>
+      <text x="824" y="481" font-size="9" font-weight="700" fill="#92400e">4. Automated Parity Gates (CI)</text>
+      <text x="824" y="494" font-size="8" fill="#475569">netcode_parity_gate.py + Godot Geometry/Car Parity</text>
+
+      <!-- ARROWS BETWEEN CLIENT, WIRE, SERVER -->
+      <path d="M 328 82 L 360 82" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arr-blue)"/>
+      <path d="M 624 102 L 666 102" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arr-blue)"/>
+
+      <path d="M 666 258 L 626 258" stroke="#059669" stroke-width="2" fill="none" marker-end="url(#arr-green)"/>
+      <path d="M 362 258 L 330 258" stroke="#059669" stroke-width="2" fill="none" marker-end="url(#arr-green)"/>
+
+      <path d="M 666 358 L 626 358" stroke="#059669" stroke-width="1.8" stroke-dasharray="4 2" fill="none" marker-end="url(#arr-green)"/>
+      <path d="M 362 358 L 330 358" stroke="#059669" stroke-width="1.8" stroke-dasharray="4 2" fill="none" marker-end="url(#arr-green)"/>
+
+      <!-- Ground parity links -->
+      <path d="M 166 412 L 166 422" stroke="#d97706" stroke-width="1.8" fill="none" marker-end="url(#arr-amber)"/>
+      <path d="M 864 412 L 864 422" stroke="#d97706" stroke-width="1.8" fill="none" marker-end="url(#arr-amber)"/>
+    </svg>
+  </div>
+
+  <div class="legend-row">
+    <div class="legend-items">
+      <span class="legend-item"><span class="swatch" style="background:#f5f3ff;border-color:#7c3aed;"></span>Client SDK Prediction &amp; Interpolation</span>
+      <span class="legend-item"><span class="swatch" style="background:#ecfdf5;border-color:#059669;"></span>Authoritative Server Simulation</span>
+      <span class="legend-item"><span class="swatch" style="background:#fffbeb;border-color:#d97706;"></span>Mirrored BVH Geometry &amp; Solvers</span>
+      <span class="legend-item"><span class="swatch" style="background:#f8fafc;border-color:#64748b;"></span>Wire Transport (WS)</span>
+    </div>
+    <div><strong>Why Twin-Engine?</strong> Zero server Godot overhead; sub-ms Node ticks with deterministic client prediction parity.</div>
+  </div>
+</section>
+
+<!-- ======================================================================= -->
+<!-- PAGE 4: ADMISSION, MATCHMAKING, RECONNECT & COMBAT SEQUENCE FLOWS       -->
+<!-- ======================================================================= -->
+<section class="sheet" id="page-4">
+  <div class="sheet-header">
+    <div>
+      <div class="sheet-kicker">Sheet 4 of 5 · Runtime Sequence Diagrams</div>
+      <h1 class="sheet-title">Admission Security, Matchmaking, Reconnect Lifecycle &amp; Combat Verification Flows</h1>
+    </div>
+    <div class="sheet-meta">
+      HS256 JWT (15 min TTL) · Reconnect: 15s Server / 14s Client<br>
+      Rate Limiters + UniqueSessionPlugin + Seat Gen Fencing
+    </div>
+  </div>
+
+  <div class="diagram-wrap">
+    <svg viewBox="0 0 1076 525" xmlns="http://www.w3.org/2000/svg">
+      <!-- TOP HALF: FLOW A (ADMISSION + MATCHMAKING + RECONNECT) -->
+      <rect x="6" y="6" width="1064" height="266" rx="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+      <text x="18" y="25" font-size="11" font-weight="800" fill="#0f172a">A. SIGNED ANONYMOUS ADMISSION, MATCHMAKING &amp; RECONNECT FLOW</text>
+
+      <!-- Actor lifelines -->
+      <rect x="24" y="34" width="160" height="26" rx="5" fill="#eff6ff" stroke="#2563eb"/>
+      <text x="104" y="51" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1e3a8a">Godot Client</text>
+      <line x1="104" y1="60" x2="104" y2="210" stroke="#93c5fd" stroke-width="1.5" stroke-dasharray="4 3"/>
+
+      <rect x="270" y="34" width="170" height="26" rx="5" fill="#fef2f2" stroke="#dc2626"/>
+      <text x="355" y="51" text-anchor="middle" font-size="9.5" font-weight="700" fill="#991b1b">Nginx Gateway (:8081)</text>
+      <line x1="355" y1="60" x2="355" y2="210" stroke="#fca5a5" stroke-width="1.5" stroke-dasharray="4 3"/>
+
+      <rect x="524" y="34" width="190" height="26" rx="5" fill="#ecfdf5" stroke="#059669"/>
+      <text x="619" y="51" text-anchor="middle" font-size="9.5" font-weight="700" fill="#065f46">Colyseus HTTP / MatchMaker</text>
+      <line x1="619" y1="60" x2="619" y2="210" stroke="#6ee7b7" stroke-width="1.5" stroke-dasharray="4 3"/>
+
+      <rect x="814" y="34" width="236" height="26" rx="5" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+      <text x="932" y="51" text-anchor="middle" font-size="9.5" font-weight="700" fill="#065f46">BattleRoom / ConquestQueue / Lobby</text>
+      <line x1="932" y1="60" x2="932" y2="210" stroke="#6ee7b7" stroke-width="1.5" stroke-dasharray="4 3"/>
+
+      <!-- Step 1 -->
+      <path d="M 104 79 L 353 79" stroke="#2563eb" stroke-width="1.7" fill="none" marker-end="url(#arr-blue)"/>
+      <rect x="116" y="65" width="224" height="12" rx="2" fill="#f8fafc"/>
+      <text x="228" y="74" text-anchor="middle" font-size="8.3" font-weight="700" fill="#1e3a8a">1. POST /api/admission (Native / Web HTTPRequest)</text>
+
+      <path d="M 355 94 L 617 94" stroke="#dc2626" stroke-width="1.7" fill="none" marker-end="url(#arr-rose)"/>
+      <rect x="368" y="80" width="236" height="12" rx="2" fill="#f8fafc"/>
+      <text x="486" y="89" text-anchor="middle" font-size="8.1" font-weight="600" fill="#991b1b">Sets X-Forwarded-For (CF IP) + X-Warbase-Gateway-Token</text>
+
+      <!-- Step 2 -->
+      <path d="M 617 114 L 106 114" stroke="#059669" stroke-width="1.7" fill="none" marker-end="url(#arr-green)"/>
+      <rect x="164" y="100" width="400" height="12" rx="2" fill="#f8fafc"/>
+      <text x="364" y="109" text-anchor="middle" font-size="8.2" font-weight="700" fill="#065f46">2. Verify CIDR + Token → 200 { token (HS256 JWT, 15m), playerId } (cached)</text>
+
+      <!-- Step 3a -->
+      <path d="M 104 135 L 930 135" stroke="#7c3aed" stroke-width="1.6" fill="none" marker-end="url(#arr-purple)"/>
+      <rect x="305" y="121" width="420" height="12" rx="2" fill="#f8fafc"/>
+      <text x="515" y="130" text-anchor="middle" font-size="8.2" font-weight="700" fill="#5b21b6">3a. Menu: join_or_create("lobby") w/ Bearer JWT → realtime "rooms" / "+" / "-" updates</text>
+
+      <!-- Step 3b -->
+      <path d="M 104 156 L 617 156" stroke="#2563eb" stroke-width="1.7" fill="none" marker-end="url(#arr-blue)"/>
+      <rect x="130" y="142" width="464" height="12" rx="2" fill="#f8fafc"/>
+      <text x="362" y="151" text-anchor="middle" font-size="8.1" font-weight="700" fill="#1e3a8a">3b. Quick Match: join_or_create("conquest_queue") OR Direct: join_or_create("battle", proto:16)</text>
+
+      <!-- Step 4 -->
+      <path d="M 619 178 L 930 178" stroke="#059669" stroke-width="1.7" fill="none" marker-end="url(#arr-green)"/>
+      <rect x="652" y="164" width="246" height="12" rx="2" fill="#f8fafc"/>
+      <text x="775" y="173" text-anchor="middle" font-size="8.1" font-weight="700" fill="#065f46">4. BattleRoom.onAuth(): verify JWT, proto===16, quotas</text>
+
+      <!-- Step 5 -->
+      <path d="M 930 200 L 106 200" stroke="#059669" stroke-width="1.7" fill="none" marker-end="url(#arr-green)"/>
+      <rect x="242" y="186" width="552" height="12" rx="2" fill="#f8fafc"/>
+      <text x="518" y="195" text-anchor="middle" font-size="8.2" font-weight="700" fill="#065f46">5. onJoin(): StateView(PRIVATE) + "identity" + chat_history + BattleState + InputHandle schema reflection</text>
+
+      <!-- Step 6: Reconnect -->
+      <rect x="24" y="213" width="1026" height="45" rx="6" fill="#fffbeb" stroke="#fcd34d"/>
+      <text x="34" y="228" font-size="9" font-weight="700" fill="#92400e">6. Disconnect &amp; Automatic Reconnection Lifecycle:</text>
+      <text x="34" y="241" font-size="8.2" fill="#475569">Socket drops → Server onDrop() calls forceExit(vehicle) &amp; allowReconnection(client, 15s) | Client sets 14s grace timer &amp; clears projectile/state caches.</text>
+      <text x="34" y="253" font-size="8.2" fill="#475569">On resume → SDK bumps input_handle.epoch (reconcilers self-reset) → Server onReconnect() resends "identity" + offhand ammo → Client rebinds instance.</text>
+
+      <!-- BOTTOM LEFT: FLOW B (COMBAT HITSCAN + REWIND + ARMOR) -->
+      <rect x="6" y="284" width="524" height="234" rx="9" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.4"/>
+      <text x="18" y="303" font-size="10.8" font-weight="800" fill="#1e40af">B. AUTHORITATIVE HITSCAN &amp; LAG-COMP REWIND FLOW</text>
+
+      <rect x="18" y="314" width="500" height="42" rx="5" fill="#ffffff" stroke="#2563eb"/>
+      <text x="26" y="329" font-size="9" font-weight="700" fill="#0f172a">1. Godot Local Shot (WeaponSystem.gd)</text>
+      <text x="26" y="342" font-size="8" fill="#475569">Camera raycast → aim_point; muzzle raycast prevents shooting through cover. Spawns instant tracer/casing/recoil.</text>
+      <text x="26" y="352" font-size="8" fill="#2563eb">Sends "fire" { origin, hit, normal, wall, shot_id, yaw, pitch, weapon }.</text>
+
+      <rect x="18" y="364" width="500" height="50" rx="5" fill="#ffffff" stroke="#059669"/>
+      <text x="26" y="379" font-size="9" font-weight="700" fill="#065f46">2. Server Rewind &amp; Geometry Validation (BattleRoom.ts)</text>
+      <text x="26" y="392" font-size="8" fill="#475569">Validates cadence (RPM), magazine ammo, reload state, and shot_id monotonicity. Clamps origin ≤ 0.9 m from player.</text>
+      <text x="26" y="404" font-size="8" fill="#475569">Rewinds all targets via rewind.lastSeenBy(sessionId) (up to 400ms), tests traceDroneHit (r=0.45m) &amp; vehicle rayHit.</text>
+
+      <rect x="18" y="422" width="500" height="46" rx="5" fill="#ffffff" stroke="#059669"/>
+      <text x="26" y="437" font-size="9" font-weight="700" fill="#065f46">3. LOS Check + Directional Armor Calculation</text>
+      <text x="26" y="450" font-size="8" fill="#475569">Verifies geometry.rayBlocked() &amp; vehicleSimulation.blocksRay() == false. Computes range falloff (damageForZone).</text>
+      <text x="26" y="461" font-size="8" fill="#475569">If target is tracked/wheels: Front 60° → 0.75x (deflect) · Rear 60° → 1.5x (crit) · &gt;35° top plunge → 1.0x bypass.</text>
+
+      <rect x="18" y="476" width="500" height="34" rx="5" fill="#ecfdf5" stroke="#059669"/>
+      <text x="26" y="491" font-size="8.8" font-weight="700" fill="#065f46">4. Spatial Broadcast &amp; Kill Feed</text>
+      <text x="26" y="503" font-size="8" fill="#475569">Sends hit_confirmed/kill_confirmed to shooter; spatial "fire" (200m) &amp; "damage" (140m) + global "elimination".</text>
+
+      <!-- BOTTOM RIGHT: FLOW C (PROJECTILE & COUNTERMEASURE FLOW) -->
+      <rect x="546" y="284" width="524" height="234" rx="9" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.4"/>
+      <text x="558" y="303" font-size="10.8" font-weight="800" fill="#5b21b6">C. OPTIMISTIC PROJECTILES &amp; SMOKE COUNTERMEASURE FLOW</text>
+
+      <rect x="558" y="314" width="500" height="46" rx="5" fill="#ffffff" stroke="#7c3aed"/>
+      <text x="566" y="329" font-size="9" font-weight="700" fill="#5b21b6">1. Optimistic Launch (ProjectilePrediction.gd)</text>
+      <text x="566" y="342" font-size="8" fill="#475569">Grenade [G] or Missile (aim9/agm114) spawns an immediate local entity via Predict.spawns.store.spawn() tagged</text>
+      <text x="566" y="353" font-size="8" fill="#475569">with request_id, stepping locally (GrenadeBallistics.step / linear missile) with zero wait for round-trip.</text>
+
+      <rect x="558" y="368" width="500" height="46" rx="5" fill="#ffffff" stroke="#059669"/>
+      <text x="566" y="383" font-size="9" font-weight="700" fill="#065f46">2. Authoritative Validation &amp; Seamless Handoff</text>
+      <text x="566" y="396" font-size="8" fill="#475569">Server validates throw (≤30 m/s, ≤4 m, LOS clear, 1s CD) → publishes ProjectileState with matching request_id.</text>
+      <text x="566" y="407" font-size="8" fill="#475569">Client Predict.spawns swaps local → server instance seamlessly (150ms retire keepalive) or rejects on grenade_rejected.</text>
+
+      <rect x="558" y="422" width="500" height="46" rx="5" fill="#ffffff" stroke="#059669"/>
+      <text x="566" y="437" font-size="9" font-weight="700" fill="#065f46">3. Homing Guidance &amp; Smoke Countermeasure [C/X]</text>
+      <text x="566" y="450" font-size="8" fill="#475569">DynamicSpatialIndex finds enemies in 60° cone (&lt;180m), emits 10 Hz missile_lock warnings (&lt;100m).</text>
+      <text x="566" y="461" font-size="8" fill="#475569">Tracked/Heli deploys smoke_screen (14m, 6.5s) → breaks lock, marks missile decoyed=true, scatters trajectory.</text>
+
+      <rect x="558" y="476" width="500" height="34" rx="5" fill="#ecfdf5" stroke="#059669"/>
+      <text x="566" y="491" font-size="8.8" font-weight="700" fill="#065f46">4. Vehicle Seat Generation Fencing</text>
+      <text x="566" y="503" font-size="8" fill="#475569">Enter/exit/death increments driver_generation; stale buffered inputs carrying old vehicle_generation are dropped.</text>
+    </svg>
+  </div>
+
+  <div class="callout-grid">
+    <div class="callout purple">
+      <strong>Zero-Wait Feel Without Trusting Client</strong>
+      Players see instant muzzle tracers, grenade arcs, and local movement, while the server never accepts client-claimed hit damage or coordinates—everything is re-verified via 400 ms state rewind and BVH checks.
+    </div>
+    <div class="callout green">
+      <strong>Why Seat Generations Matter</strong>
+      In high-latency play, buffered driving inputs can arrive right after exiting or exploding in a vehicle. Incrementing <code>vehicle_generation</code> ensures old controls never move an empty car or get applied as walking.
+    </div>
+    <div class="callout rose">
+      <strong>Production Admission Invariants</strong>
+      Anonymous players don't create accounts, yet every room join and room create requires a valid gateway-attributed HS256 ticket, preventing spoofed <code>X-Forwarded-For</code> floods against matchmaker/geometry initialization.
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================================= -->
+<!-- PAGE 5: MAP BAKING, PACKAGING, HYPER-AUDIT & QA VERIFICATION PIPELINE   -->
+<!-- ======================================================================= -->
+<section class="sheet" id="page-5">
+  <div class="sheet-header">
+    <div>
+      <div class="sheet-kicker">Sheet 5 of 5 · Build, Packaging, Optimization &amp; Verification Gates</div>
+      <h1 class="sheet-title">Asset &amp; BVH Pipeline, Web Bundle Packaging, Hyper-Audit Self-Loop &amp; Test Gates</h1>
+    </div>
+    <div class="sheet-meta">
+      <code>Makefile</code> · <code>scripts/*.py</code> · <code>warbase-colyseus/scripts/*</code><br>
+      7 Maps: <code>football, industrial, canyon, military_base, cosmodrome, dam, skyline</code>
+    </div>
+  </div>
+
+  <div class="diagram-wrap">
+    <svg viewBox="0 0 1076 520" xmlns="http://www.w3.org/2000/svg">
+      <!-- PIPELINE 1: MAP GEOMETRY & BVH EXPORT -->
+      <rect x="6" y="8" width="1064" height="128" rx="9" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
+      <text x="18" y="28" font-size="11" font-weight="800" fill="#92400e">1. SHARED MAP GEOMETRY &amp; COLLISION BAKING PIPELINE (make export-map-data)</text>
+
+      <rect x="18" y="40" width="210" height="84" rx="6" fill="#ffffff" stroke="#d97706"/>
+      <text x="28" y="57" font-size="9.5" font-weight="700" fill="#0f172a">Godot Scene Assets</text>
+      <text x="28" y="71" font-size="8.1" fill="#475569">• .glb / .scn visual scenes</text>
+      <text x="28" y="83" font-size="8.1" fill="#475569">• MapBuilder.gd spawns &amp;</text>
+      <text x="28" y="95" font-size="8.1" fill="#475569">  VehicleBody3D placements</text>
+      <text x="28" y="107" font-size="8.1" fill="#475569">• StaticBody3D CollisionShapes</text>
+
+      <rect x="256" y="40" width="236" height="84" rx="6" fill="#ffffff" stroke="#d97706"/>
+      <text x="266" y="57" font-size="9.5" font-weight="700" fill="#0f172a">Headless Godot Exporter</text>
+      <text x="266" y="71" font-size="8.1" class="t-mono" fill="#475569">export_server_maps.gd</text>
+      <text x="266" y="84" font-size="8.1" fill="#475569">• Walks StaticBody3D shapes</text>
+      <text x="266" y="96" font-size="8.1" fill="#475569">• Emits world-space triangle soup,</text>
+      <text x="266" y="108" font-size="8.1" fill="#475569">  spawns, vehicles → maps.json.gz</text>
+
+      <rect x="520" y="40" width="246" height="84" rx="6" fill="#ffffff" stroke="#d97706"/>
+      <text x="530" y="57" font-size="9.5" font-weight="700" fill="#0f172a">BVH Index Builder (Python)</text>
+      <text x="530" y="71" font-size="8.1" class="t-mono" fill="#475569">extract_industrial_geometry.py</text>
+      <text x="530" y="84" font-size="8.1" fill="#475569">• Splits longest AABB axis (≤12 tris/leaf)</text>
+      <text x="530" y="96" font-size="8.1" fill="#475569">• Packs Float32 triangles + 10-float</text>
+      <text x="530" y="108" font-size="8.1" fill="#475569">  BVH nodes + order → &lt;map&gt;.json.gz</text>
+
+      <rect x="794" y="40" width="264" height="84" rx="6" fill="#ffffff" stroke="#059669" stroke-width="1.4"/>
+      <text x="804" y="57" font-size="9.5" font-weight="700" fill="#065f46">Dual Identical Runtime Targets</text>
+      <text x="804" y="72" font-size="8" class="t-mono" fill="#047857">warbase-colyseus/src/data/maps/</text>
+      <text x="804" y="85" font-size="8" class="t-mono" fill="#1d4ed8">warbase-godot/client/assets/data/maps/</text>
+      <text x="804" y="99" font-size="8" fill="#475569">• Verified by map_integrity_gate.py</text>
+      <text x="804" y="111" font-size="8" fill="#475569">  (spawn clearance + ceiling + drift)</text>
+
+      <path d="M 228 82 L 254 82" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#arr-amber)"/>
+      <path d="M 492 82 L 518 82" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#arr-amber)"/>
+      <path d="M 766 82 L 792 82" stroke="#059669" stroke-width="2" fill="none" marker-end="url(#arr-green)"/>
+
+      <!-- PIPELINE 2: CLIENT EXPORT & CONTAINER PACKAGING -->
+      <rect x="6" y="148" width="1064" height="154" rx="9" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+      <text x="18" y="168" font-size="11" font-weight="800" fill="#1e40af">2. CLIENT EXPORT, CONTENT-HASHED WEB PACKAGING &amp; PAIRED DOCKER BUILDS</text>
+
+      <rect x="18" y="180" width="234" height="110" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="28" y="197" font-size="9.5" font-weight="700" fill="#0f172a">Godot Export &amp; Provenance</text>
+      <text x="28" y="211" font-size="8" class="t-mono" fill="#475569">export_colyseus_web_candidate.py</text>
+      <text x="28" y="223" font-size="8" class="t-mono" fill="#475569">export_colyseus_native_candidate.py</text>
+      <text x="28" y="236" font-size="8.1" fill="#475569">• Uses dlink Web export template</text>
+      <text x="28" y="248" font-size="8.1" fill="#475569">• Emits client-provenance.json</text>
+      <text x="28" y="260" font-size="8.1" fill="#475569">• Splits optional map-*.pck packs</text>
+      <text x="28" y="272" font-size="8.1" fill="#475569">  (optional_map_assets.py)</text>
+
+      <rect x="280" y="180" width="268" height="110" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="290" y="197" font-size="9.5" font-weight="700" fill="#0f172a">Web Packager &amp; Precompression</text>
+      <text x="290" y="211" font-size="8" class="t-mono" fill="#475569">package_colyseus_web_candidate.py</text>
+      <text x="290" y="224" font-size="8.1" fill="#475569">• Parses GDPC PCK v4 for required maps</text>
+      <text x="290" y="236" font-size="8.1" fill="#475569">• Hashes: engine-&lt;16&gt;.js, game-&lt;16&gt;.pck</text>
+      <text x="290" y="248" font-size="8.1" fill="#475569">• Keeps Colyseus WASM unhashed (no-cache)</text>
+      <text x="290" y="260" font-size="8.1" fill="#475569">• Writes verified .gz + .br sidecars</text>
+      <text x="290" y="272" font-size="8.1" fill="#475569">• Emits candidate-manifest.json</text>
+
+      <rect x="576" y="180" width="234" height="110" rx="6" fill="#ffffff" stroke="#059669"/>
+      <text x="586" y="197" font-size="9.5" font-weight="700" fill="#065f46">Backend Build (TypeScript)</text>
+      <text x="586" y="211" font-size="8" class="t-mono" fill="#475569">warbase-colyseus/Dockerfile.backend</text>
+      <text x="586" y="224" font-size="8.1" fill="#475569">• npm ci → tsc -p tsconfig.build.json</text>
+      <text x="586" y="236" font-size="8.1" fill="#475569">• Copies src/data/*.json.gz → dist/data</text>
+      <text x="586" y="248" font-size="8.1" fill="#475569">• Multi-stage node:22-alpine (non-root)</text>
+      <text x="586" y="260" font-size="8.1" fill="#475569">• Prewarms BotNav for all 7 maps</text>
+      <text x="586" y="272" font-size="8.1" fill="#475569">  at container startup</text>
+
+      <rect x="838" y="180" width="220" height="110" rx="6" fill="#ffffff" stroke="#dc2626"/>
+      <text x="848" y="197" font-size="9.5" font-weight="700" fill="#991b1b">Coordinated Release Images</text>
+      <text x="848" y="212" font-size="8.1" fill="#475569">1. warbase-web (candidate-static/)</text>
+      <text x="848" y="224" font-size="8.1" fill="#475569">2. warbase-colyseus-backend (:8082)</text>
+      <text x="848" y="236" font-size="8.1" fill="#475569">3. warbase-server gateway (:8081)</text>
+      <text x="848" y="248" font-size="8.1" fill="#475569">4. Native Mac/Desktop binaries</text>
+      <text x="848" y="264" font-size="8" fill="#991b1b" font-weight="600">Protocol v16 enforces lockstep release</text>
+      <text x="848" y="276" font-size="8" fill="#475569">via scripts/deploy-umbrel-release.py</text>
+
+      <path d="M 252 235 L 278 235" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arr-blue)"/>
+      <path d="M 548 235 L 574 235" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#arr-blue)"/>
+      <path d="M 810 235 L 836 235" stroke="#059669" stroke-width="2" fill="none" marker-end="url(#arr-green)"/>
+
+      <!-- PIPELINE 3: ZERO-BOOT HYPER-AUDIT & SELF-LOOP + TEST GATES -->
+      <rect x="6" y="314" width="524" height="198" rx="9" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.5"/>
+      <text x="18" y="334" font-size="11" font-weight="800" fill="#5b21b6">3. ZERO-BOOT OPTIMIZATION AUDIT &amp; SELF-LOOP (&lt; 0.25s)</text>
+
+      <rect x="18" y="344" width="234" height="72" rx="6" fill="#ffffff" stroke="#7c3aed"/>
+      <text x="28" y="360" font-size="9.4" font-weight="700" fill="#0f172a">Feedback Ingestion Loop</text>
+      <text x="28" y="373" font-size="8" class="t-mono" fill="#475569">scripts/feedback_loop.py</text>
+      <text x="28" y="385" font-size="8" fill="#475569">• Parses Reddit/Godot Forums/HN/QA</text>
+      <text x="28" y="397" font-size="8" fill="#475569">• Updates scripts/perf_kb.json</text>
+      <text x="28" y="409" font-size="8" fill="#475569">• Surfaces unautomated perf gaps</text>
+
+      <rect x="278" y="344" width="240" height="72" rx="6" fill="#ffffff" stroke="#7c3aed"/>
+      <text x="288" y="360" font-size="9.4" font-weight="700" fill="#0f172a">Zero-Boot Static Auditor</text>
+      <text x="288" y="373" font-size="8" class="t-mono" fill="#475569">scripts/hyper_audit.py</text>
+      <text x="288" y="385" font-size="8" fill="#475569">• AST/hot-loop scan (_process, _draw)</text>
+      <text x="288" y="397" font-size="8" fill="#475569">• Web Brotli &lt; 50 MB CrazyGames check</text>
+      <text x="288" y="409" font-size="8" fill="#475569">• Server sync-I/O &amp; StateView check</text>
+
+      <rect x="18" y="426" width="500" height="74" rx="6" fill="#ffffff" stroke="#7c3aed"/>
+      <text x="28" y="442" font-size="9.4" font-weight="700" fill="#5b21b6">Netcode Parity &amp; Load Harness Contracts</text>
+      <text x="28" y="456" font-size="8" fill="#475569">• scripts/netcode_parity_gate.py: static cross-check of 10 weapons (dmg/rpm/mag/reload/missileSpeed),</text>
+      <text x="28" y="468" font-size="8" fill="#475569">  MOBILITY_MODES index order, chassis HP (220/170/100/75), jitter burst drain, &amp; ability authority gates.</text>
+      <text x="28" y="481" font-size="8" fill="#475569">• official-load-harness.mjs / official-load-multiprocess.mjs: spawns up to 63 signed SDK peers w/</text>
+      <text x="28" y="493" font-size="8" fill="#475569">  throttled ticket acquisition + performance_gate.py SLO evaluation.</text>
+
+      <path d="M 252 380 L 276 380" stroke="#7c3aed" stroke-width="2" fill="none" marker-end="url(#arr-purple)"/>
+
+      <!-- PIPELINE 4: FULL TEST MATRIX -->
+      <rect x="546" y="314" width="524" height="198" rx="9" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
+      <text x="558" y="334" font-size="11" font-weight="800" fill="#065f46">4. AUTOMATED RUNTIME VERIFICATION SUITE (make test)</text>
+
+      <rect x="558" y="344" width="244" height="74" rx="6" fill="#ffffff" stroke="#059669"/>
+      <text x="568" y="360" font-size="9.4" font-weight="700" fill="#065f46">make test-server (Node.js + TS)</text>
+      <text x="568" y="374" font-size="8" fill="#475569">• tsc --noEmit type-checking</text>
+      <text x="568" y="386" font-size="8" fill="#475569">• 27 *.test.ts suites: BattleRoom, Admission,</text>
+      <text x="568" y="398" font-size="8" fill="#475569">  BotPerception, Conquest, DroneFlight/Hitbox,</text>
+      <text x="568" y="410" font-size="8" fill="#475569">  SpatialIndex, Schema, Vehicle, WorldGeometry</text>
+
+      <rect x="814" y="344" width="244" height="74" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="824" y="360" font-size="9.4" font-weight="700" fill="#1e3a8a">make test-web &amp; test-performance-tools</text>
+      <text x="824" y="374" font-size="8" fill="#475569">• test_colyseus_web_packaging.py</text>
+      <text x="824" y="386" font-size="8" fill="#475569">• test_client_provenance.py</text>
+      <text x="824" y="398" font-size="8" fill="#475569">• test_split_containers.py (Nginx routing)</text>
+      <text x="824" y="410" font-size="8" fill="#475569">• test_performance_gate.py + load contracts</text>
+
+      <rect x="558" y="426" width="500" height="74" rx="6" fill="#ffffff" stroke="#2563eb"/>
+      <text x="568" y="442" font-size="9.4" font-weight="700" fill="#1e3a8a">make test-godot (scripts/check_godot.py → 34 Headless Suites)</text>
+      <text x="568" y="456" font-size="7.9" fill="#475569">Runs netcode_parity_gate + map_integrity_gate, then 34 Godot --headless tests (40s cap, fails on SCRIPT ERROR):</text>
+      <text x="568" y="469" font-size="7.8" fill="#475569">• Netcode/SDK: SDKRoomOwnership, SchemaSnapshot (64), RoomSignalCleanup, ColyseusReconnectLifecycle,</text>
+      <text x="568" y="481" font-size="7.8" fill="#475569">  VehiclePredictionParity, test_colyseus_world_geometry, test_capsule_contact, RemotePoseTimingTest</text>
+      <text x="568" y="493" font-size="7.8" fill="#475569">• Client/Perf: DroneVisuals, RemoteBuildQueueTest, VisualLODTest, NativePowerTest, WebRenderBudget, CrazyGamesQA</text>
+    </svg>
+  </div>
+
+  <div class="callout-grid">
+    <div class="callout amber">
+      <strong>Single Source of Map Truth</strong>
+      You edit maps once in Godot. <code>export_server_maps.gd</code> + <code>extract_industrial_geometry.py</code> automatically compile the identical BVH geometry to both Node.js and Godot so walls, slopes, and spawns never diverge.
+    </div>
+    <div class="callout blue">
+      <strong>Safe Web Asset Delivery</strong>
+      Packaging hashes engine/pack filenames for 1-year immutable caching while keeping <code>index.html</code>, <code>optional-maps.json</code>, and Colyseus SDK WASM <code>no-cache</code>, ensuring Web browsers never mix old WASM with new protocol v16 servers.
+    </div>
+    <div class="callout purple">
+      <strong>Fast Feedback Loop</strong>
+      Instead of booting 3D Godot for every tweak, <code>hyper_audit.py</code> + <code>netcode_parity_gate.py</code> validate cross-platform performance rules and client/server weapon/chassis parity in under 0.25 seconds.
+    </div>
+  </div>
+</section>
+
+</div>
+</body>
+</html>
