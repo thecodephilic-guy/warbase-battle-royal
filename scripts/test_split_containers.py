@@ -29,6 +29,10 @@ class SplitContainerArchitectureTests(unittest.TestCase):
         self.assertNotIn("admission", compose)
         self.assertIn("application/wasm wasm;", nginx_conf)
         self.assertIn("gzip_static on;", nginx_conf)
+        self.assertIn("location = /optional-maps.json", nginx_conf)
+        self.assertIn("gzip_static off;", nginx_conf)
+        self.assertIn("no-transform", nginx_conf)
+        self.assertIn("location ~* ^/map-", nginx_conf)
         self.assertIn("Cross-Origin-Opener-Policy", nginx_conf)
 
     def test_gateway_splits_web_and_backend_upstreams_and_shell_scripts_parse(self):
