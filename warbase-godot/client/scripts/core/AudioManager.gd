@@ -5,6 +5,7 @@ extends Node
 
 const AUDIO_ENABLED := true
 var muted := true
+var _platform_muted := false
 var master_volume := 1.0
 var sfx_volume := 1.0
 
@@ -18,10 +19,7 @@ var _streams: Dictionary = {}
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	muted = true
-	var master := AudioServer.get_bus_index("Master")
-	if master >= 0:
-		AudioServer.set_bus_mute(master, true)
-		AudioServer.set_bus_volume_db(master, -80.0)
+	_sync_master_bus()
 	
 	# Instantiate voice pool for overlapping sound playback
 	for i in range(POOL_SIZE):
@@ -33,8 +31,35 @@ func _ready() -> void:
 	
 	_bake_sound_bank()
 
+func is_effectively_muted() -> bool:
+	return muted or _platform_muted
+
+
+func set_platform_mute(locked: bool) -> void:
+	_platform_muted = locked
+	if locked:
+		stop_all()
+	_sync_master_bus()
+
+
+func set_user_muted(user_muted: bool) -> void:
+	muted = user_muted
+	if is_effectively_muted():
+		stop_all()
+	_sync_master_bus()
+
+
+func _sync_master_bus() -> void:
+	var master := AudioServer.get_bus_index("Master")
+	if master < 0:
+		return
+	var eff_muted := is_effectively_muted()
+	AudioServer.set_bus_mute(master, eff_muted)
+	AudioServer.set_bus_volume_db(master, -80.0 if eff_muted else linear_to_db(maxf(master_volume, 0.0001)))
+
+
 func _play_stream(stream: AudioStreamWAV, gain_db: float = 0.0, pitch: float = 1.0) -> void:
-	if not AUDIO_ENABLED or muted or stream == null:
+	if not AUDIO_ENABLED or is_effectively_muted() or stream == null:
 		return
 	var player := _players[_player_idx]
 	_player_idx = (_player_idx + 1) % POOL_SIZE
@@ -136,7 +161,7 @@ func stop_all() -> void:
 			p.stop()
 
 func get_engine_stream(mobility_mode: String) -> AudioStreamWAV:
-	if muted: return null
+	if is_effectively_muted(): return null
 	var key := "engine_" + mobility_mode.to_lower()
 	return _streams.get(key, _streams.get("engine_wheels"))
 

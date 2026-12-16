@@ -1,5 +1,5 @@
 GODOT ?= /Applications/Godot.app/Contents/MacOS/Godot
-.PHONY: run-server build-server test test-server test-godot test-web run-godot export-godot-mac export-godot-web export-map-data docker
+.PHONY: run-server build-server test test-server test-godot test-web run-godot export-godot-mac export-godot-web export-map-data docker docker-web docker-backend
 
 run-server:
 	cd warbase-colyseus && npm run build && npm start
@@ -18,6 +18,7 @@ test-godot:
 test-web:
 	python3 scripts/test_colyseus_web_packaging.py
 	python3 scripts/test_client_provenance.py
+	python3 scripts/test_split_containers.py
 
 run-godot:
 	"$(GODOT)" --path warbase-godot/client res://scenes/Main.tscn
@@ -37,6 +38,12 @@ export-map-data:
 # Build only. Production replacement follows the staged paired-release runbook.
 docker:
 	scripts/build_colyseus_candidate_image.sh
+
+docker-web:
+	scripts/build_web_image.sh
+
+docker-backend:
+	scripts/build_backend_image.sh
 
 .PHONY: test-performance-tools
 test-performance-tools:

@@ -42,6 +42,7 @@ var _pages: Control
 var _home_page: VBoxContainer
 var _multiplayer_page: VBoxContainer
 var _service_status_label: Label
+var _server_endpoint_label: Label
 var _operator_page: Control
 var _settings_page: PanelContainer
 var _status_badge_panel: PanelContainer
@@ -51,6 +52,7 @@ var _mission_mode_label: Label
 var _tab_tween: Tween
 var _modal_scrim: ColorRect
 var _modal_tween: Tween
+var _pending_invite_auto_join := false
 var create_time_id := "noon"
 const PLAYABLE_MAPS := ["football", "industrial", "canyon", "military_base", "cosmodrome", "dam", "skyline"]
 const MAP_NAMES := {"football":"Football Stadium", "industrial":"Industrial Zone", "canyon":"Devil’s Canyon", "military_base":"Military Base", "cosmodrome":"Titan Cosmodrome", "dam":"Black Rock Dam", "skyline":"Neo Skyline"}
@@ -59,9 +61,17 @@ func _ready() -> void:
 	_selected_room_id = GameState.room_id
 	layer = 20
 	if OS.has_feature("web"):
-		var host = JavaScriptBridge.eval("window.location.host")
-		if host != null: GameState.server_host = String(host)
+		var web_cfg := GameState.current_web_backend()
+		if not web_cfg.is_empty():
+			GameState.server_host = String(web_cfg.get("host", GameState.server_host))
 		JavaScriptBridge.eval("{ const u = new URL(window.location.href); if (u.searchParams.has('release')) { u.searchParams.delete('release'); window.history.replaceState(null, '', u.pathname + u.search + u.hash); } }")
+	if not CrazySDK.invite_received.is_connected(_on_crazy_invite):
+		CrazySDK.invite_received.connect(_on_crazy_invite)
+	if not CrazySDK.invite_link_ready.is_connected(_on_invite_link_ready):
+		CrazySDK.invite_link_ready.connect(_on_invite_link_ready)
+	if CrazySDK.has_pending_invite():
+		var invite := CrazySDK.consume_invite_params()
+		_apply_invite_selection(String(invite.get("room_id", "")), String(invite.get("map", "")))
 	build_lobby()
 	_match_queue = preload("res://scripts/net/MatchQueue.gd").new()
 	_match_queue.status_changed.connect(_on_queue_status)
@@ -187,11 +197,6 @@ func build_lobby() -> void:
 	deploy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	WarUI.primary(deploy_btn)
 	home_actions.add_child(deploy_btn)
-	var practice_btn := _button("OFFLINE PRACTICE  ›", func() -> void:
-		GameState.practice_mode = true
-		deploy_requested.emit()
-	)
-	practice_btn.custom_minimum_size = Vector2(186, 48)
 	var ghost_normal := StyleBoxFlat.new()
 	ghost_normal.bg_color = Color(1.0, 1.0, 1.0, 0.04)
 	ghost_normal.set_border_width_all(0)
@@ -202,16 +207,6 @@ func build_lobby() -> void:
 	var ghost_hover := ghost_normal.duplicate() as StyleBoxFlat
 	ghost_hover.bg_color = Color(1.0, 1.0, 1.0, 0.09)
 	ghost_hover.border_color = WarUI.CYAN
-	for btn_ghost in [practice_btn]:
-		btn_ghost.add_theme_font_override("font", WarUI.DISPLAY_FONT)
-		btn_ghost.add_theme_font_size_override("font_size", 16)
-		btn_ghost.add_theme_stylebox_override("normal", ghost_normal)
-		btn_ghost.add_theme_stylebox_override("hover", ghost_hover)
-		btn_ghost.add_theme_stylebox_override("pressed", ghost_hover)
-		btn_ghost.add_theme_stylebox_override("focus", ghost_hover)
-		btn_ghost.add_theme_color_override("font_color", WarUI.TEXT)
-		btn_ghost.add_theme_color_override("font_hover_color", Color.WHITE)
-	home_actions.add_child(practice_btn)
 	var briefing_btn := _button("BRIEFING", func() -> void:
 		play_intro_requested.emit()
 	)
@@ -600,6 +595,8 @@ func _build_settings_content() -> void:
 	var net_card := _settings_card("ONLINE SERVICE & CONTROLS")
 	_service_status_label = _mk_label(status_pill.text, 15, WarUI.TEXT)
 	net_card.add_child(_service_status_label)
+	_server_endpoint_label = _mk_label("", 13, WarUI.CYAN)
+	net_card.add_child(_server_endpoint_label)
 	_update_service_status()
 	net_card.add_child(HSeparator.new())
 	var key_grid := GridContainer.new()
@@ -621,6 +618,9 @@ func _build_bottom_bar(parent: VBoxContainer) -> void:
 	footer.add_theme_constant_override("separation", 12)
 	parent.add_child(footer)
 	footer.add_child(_button("+ CREATE MATCH", _open_create_server_modal))
+	footer.add_child(_button("INVITE", func() -> void:
+		CrazySDK.request_invite_link(GameState.room_id, GameState.selected_map)
+	))
 	var selection := VBoxContainer.new()
 	selection.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selection.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -738,24 +738,11 @@ func _api_request(path: String, callback: Callable, method: int = HTTPClient.MET
 			if json.parse(body.get_string_from_utf8()) == OK: data = json.data
 		callback.call(code if result == HTTPRequest.RESULT_SUCCESS else 0, data)
 	)
-	var candidate_backend := true
-	var host := GameState.server_host.trim_prefix("https://").trim_prefix("http://").trim_prefix("wss://").trim_prefix("ws://").trim_suffix("/")
-	if candidate_backend and host.ends_with("/colyseus"):
-		host = host.trim_suffix("/colyseus")
-	var scheme := "http" if host.begins_with("localhost") or host.begins_with("127.") else "https"
-	var use_web_colyseus_path := false
-	if OS.has_feature("web"):
-		scheme = String(JavaScriptBridge.eval("window.location.protocol")).trim_suffix(":")
-		var web_path := String(JavaScriptBridge.eval("window.location.pathname"))
-		var web_backend := String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('backend') || ''")).to_lower()
-		var web_qa_colyseus := String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('qa_colyseus') || ''"))
-		use_web_colyseus_path = web_path.begins_with("/colyseus") or web_backend in ["colyseus", "qa_colyseus"] or web_qa_colyseus == "1"
-	var local_host := host.begins_with("localhost") or host.begins_with("127.")
-	var api_path := ("/colyseus" if candidate_backend and (not local_host or use_web_colyseus_path) else "") + path
+	var url := GameState.colyseus_http_url(path, "" if OS.has_feature("web") else GameState.server_host)
 	var headers := PackedStringArray(["Content-Type: application/json"])
 	if not auth_token.is_empty():
 		headers.append("Authorization: Bearer " + auth_token)
-	var error := request.request(scheme + "://" + host + api_path, headers, method, payload)
+	var error := request.request(url, headers, method, payload)
 	if error != OK:
 		request.queue_free()
 		callback.call(0, null)
@@ -791,7 +778,44 @@ func _probe_server() -> void:
 		_render_servers()
 		if _server_online and _lobby_adapter != null:
 			_lobby_adapter.ensure_admission(func(_token: String, _err: Variant) -> void: pass)
+		_try_auto_join_invite()
 	)
+
+func _on_crazy_invite(room_id: String, map_id: String) -> void:
+	_apply_invite_selection(room_id, map_id)
+	CrazySDK.consume_invite_params()
+	_try_auto_join_invite()
+
+func _apply_invite_selection(room_id: String, map_id: String) -> void:
+	var clean_room := room_id.strip_edges()
+	var clean_map := map_id.strip_edges().to_lower()
+	if not clean_map.is_empty() and clean_map in PLAYABLE_MAPS:
+		GameState.selected_map = clean_map
+	if not clean_room.is_empty():
+		GameState.practice_mode = false
+		GameState.room_id = clean_room
+		_selected_room_id = clean_room
+		_pending_invite_auto_join = true
+		if is_instance_valid(_mission_map_label):
+			_update_footer_selection()
+		_show_toast("Invite room loaded: %s" % clean_room)
+
+func _try_auto_join_invite() -> void:
+	if not _pending_invite_auto_join or not visible:
+		return
+	var service_ready: bool = _server_online or (_lobby_adapter != null and bool(_lobby_adapter.available))
+	if not service_ready:
+		return
+	_pending_invite_auto_join = false
+	GameState.practice_mode = false
+	deploy_requested.emit()
+
+func _on_invite_link_ready(url: String, error: String) -> void:
+	if not error.is_empty() or url.is_empty():
+		_show_toast("Invite links are active on CrazyGames multiplayer.", false)
+		return
+	DisplayServer.clipboard_set(url)
+	_show_toast("Invite link copied to clipboard.")
 
 func refresh_rooms() -> void:
 	if _lobby_adapter != null and _lobby_adapter.available:
@@ -817,15 +841,28 @@ func refresh_rooms() -> void:
 	)
 
 func _update_service_status() -> void:
+	var ws_endpoint := GameState.colyseus_ws_endpoint()
+	var http_endpoint := GameState.colyseus_http_url("")
+	var active_host := GameState.server_host
+	if OS.has_feature("web"):
+		var web_cfg := GameState.current_web_backend()
+		if not web_cfg.is_empty():
+			active_host = String(web_cfg.get("host", active_host))
 	if is_instance_valid(_service_status_label):
 		_service_status_label.text = status_pill.text
 		_service_status_label.add_theme_color_override("font_color", WarUI.SUCCESS if _server_online or (_lobby_adapter != null and _lobby_adapter.available) else WarUI.MUTED)
+	if is_instance_valid(_server_endpoint_label):
+		var conn_verb := "CONNECTED TO" if (_server_online or (_lobby_adapter != null and _lobby_adapter.available)) else "TARGET SERVER"
+		_server_endpoint_label.text = "%s: %s   ·   %s   (%s)" % [conn_verb, active_host, http_endpoint, ws_endpoint]
+	if is_instance_valid(status_pill):
+		status_pill.tooltip_text = "%s (%s)" % [active_host, ws_endpoint]
 
 func _on_lobby_availability(is_available: bool) -> void:
 	if is_available:
 		status_pill.text = "LIVE LOBBY"
 		status_pill.add_theme_color_override("font_color", WarUI.SUCCESS)
 		_probe_t = 0.0
+		_try_auto_join_invite()
 	else:
 		_live_room_cache.clear()
 		_server_list.clear()

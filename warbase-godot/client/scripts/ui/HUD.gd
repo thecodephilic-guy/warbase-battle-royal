@@ -841,7 +841,7 @@ func build() -> void:
 	identity.add_child(identity_column)
 	player_header_label = _mk_label(GameState.username, 14, WarUI.TEXT)
 	identity_column.add_child(player_header_label)
-	match_info_label = _mk_label("OFFLINE PRACTICE", 11, WarUI.ACCENT)
+	match_info_label = _mk_label("ONLINE MATCH", 11, WarUI.ACCENT)
 	identity_column.add_child(match_info_label)
 	_tactical_radar = TacticalRadar.new()
 	_tactical_radar.position = Vector2(28, 88)
@@ -2125,6 +2125,9 @@ func is_chat_open() -> bool:
 	return _chat_open
 
 func open_chat(channel: String = "ALL") -> void:
+	if CrazySDK.is_chat_disabled():
+		close_chat()
+		return
 	if not is_instance_valid(_chat_input_bar): return
 	_apply_chat_channel(channel)
 	_chat_open = true
@@ -2167,6 +2170,8 @@ func _on_chat_line_submitted(raw_text: String) -> void:
 		chat_closed.emit()
 
 func add_chat_message(sender: String, team: String, channel: String, text: String, historical: bool = false) -> void:
+	if CrazySDK.is_chat_disabled():
+		return
 	if not is_instance_valid(_chat_list): return
 	var clean := text.strip_edges()
 	if clean.is_empty(): return

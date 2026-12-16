@@ -20,6 +20,7 @@ import { ConquestQueue } from './conquest-queue.js';
 import { createRoomInfrastructure } from './room-infrastructure.js';
 import { buildRoomDirectory, listLiveBattleRooms } from './room-directory.js';
 import { assetCacheControl } from './static-cache.js';
+import { applyPublicCorsMiddleware } from './cors.js';
 
 const port = Number(process.env.PORT ?? 8081);
 const host = process.env.HOST ?? '0.0.0.0';
@@ -84,6 +85,7 @@ const gameServer = new Server({
   express: (app) => {
     app.set('trust proxy', 1);
     app.use(express.json({ limit: '16kb' }));
+    applyPublicCorsMiddleware(app);
     if (privateAdmin) {
       app.use(['/admin', '/admin-api'], privateAdminOnly);
       app.use(privateAdmin.middleware);

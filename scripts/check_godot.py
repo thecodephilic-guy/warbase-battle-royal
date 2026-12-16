@@ -51,6 +51,7 @@ commands = [
     (["res://scenes/tests/HUDMissileThreatTest.tscn"], "HUD_MISSILE_THREAT_TEST failures=0"),
     (["res://scenes/tests/NativePowerTest.tscn"], "NATIVE_POWER_TEST failures=0"),
     (["res://scenes/tests/WebRenderBudgetTest.tscn"], "WEB_RENDER_BUDGET_TEST failures=0"),
+    (["res://scenes/tests/CrazyGamesQATest.tscn"], "CRAZYGAMES_QA_TEST failures=0"),
     (["res://scenes/tests/HUDChatTest.tscn"], "HUD_CHAT_TEST failures=0"),
 ]
 for arguments, marker in commands:

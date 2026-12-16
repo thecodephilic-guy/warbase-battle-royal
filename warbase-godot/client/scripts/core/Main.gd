@@ -109,7 +109,9 @@ func _ready() -> void:
 	menu.play_intro_requested.connect(_launch_intro)
 	
 	var is_test_environment: bool = DisplayServer.get_name() == "headless" or _autotest or OS.has_feature("test")
-	if not is_test_environment:
+	if not CrazySDK.settings_changed.is_connected(_on_crazy_settings_changed):
+		CrazySDK.settings_changed.connect(_on_crazy_settings_changed)
+	if not is_test_environment and not CrazySDK.has_pending_invite():
 		menu.visible = false
 		_launch_intro()
 	else:
@@ -306,6 +308,8 @@ func _start_match(reservation: Dictionary = {}) -> void:
 	phase = Phase.PLAYING
 	CrazySDK.set_gameplay_active(true)
 	CrazySDK.update_room(GameState.room_id, not GameState.practice_mode, GameState.selected_map)
+	if not GameState.practice_mode:
+		CrazySDK.show_invite_button(GameState.room_id, GameState.selected_map)
 	hud.visible = true
 	hud.set_drone_mobility(GameState.selected_drone_chassis)
 	hud.update_player_header(GameState.username, GameState.local_team, GameState.selected_mode)
@@ -389,12 +393,17 @@ func _input(event: InputEvent) -> void:
 		_throw_grenade()
 
 func _open_chat(channel: String) -> void:
+	if CrazySDK.is_chat_disabled():
+		return
 	if not is_instance_valid(hud): return
 	hud.open_chat(channel)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if net.has_method("set_gameplay_input_enabled"): net.set_gameplay_input_enabled(false)
 
 func _on_chat_submitted(text: String, channel: String) -> void:
+	if CrazySDK.is_chat_disabled():
+		_on_chat_closed()
+		return
 	if GameState.practice_mode or not net.connected:
 		if is_instance_valid(hud):
 			hud.add_chat_message(GameState.username, "", "ALL", text, false)
@@ -411,8 +420,17 @@ func _on_chat_closed() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func _on_chat_received(sender: String, team: String, channel: String, text: String, historical: bool) -> void:
+	if CrazySDK.is_chat_disabled():
+		return
 	if is_instance_valid(hud):
 		hud.add_chat_message(sender, team, channel, text, historical)
+
+func _on_crazy_settings_changed(_mute_audio: bool, disable_chat: bool) -> void:
+	if disable_chat and is_instance_valid(hud):
+		var was_open := hud.is_chat_open()
+		hud.clear_chat()
+		if was_open:
+			_on_chat_closed()
 
 func _toggle_tactical_map() -> void:
 	if not is_instance_valid(tactical_map): return
@@ -482,6 +500,7 @@ func _quit_to_menu() -> void:
 	var played_match := phase != Phase.MENU
 	CrazySDK.set_gameplay_active(false)
 	CrazySDK.update_room("", false, "")
+	CrazySDK.hide_invite_button()
 	_set_thermal_view(false)
 	if is_instance_valid(hud):
 		hud.set_drone_sensor(false)
@@ -785,6 +804,9 @@ func _on_state(state: Dictionary) -> void:
 	if not String(state.get("winner", "")).is_empty() and _last_winner != String(state.get("winner", "")):
 		_last_winner = String(state.get("winner", ""))
 		hud.feed("WINNER: " + _last_winner, Color.YELLOW)
+		var local_won := (_last_winner == GameState.username) if GameState.selected_mode == "FFA" else (_last_winner == GameState.local_team)
+		if local_won:
+			CrazySDK.notify_happytime()
 	if not finished:
 		_last_winner = ""
 

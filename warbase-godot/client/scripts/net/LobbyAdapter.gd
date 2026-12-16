@@ -49,25 +49,15 @@ func ensure_admission(callback: Callable) -> void:
 	AdmissionSession.ensure(client, _endpoint(), callback)
 
 func _endpoint() -> String:
+	if OS.has_feature("web"):
+		return GameState.colyseus_ws_endpoint()
 	var host := GameState.server_host.trim_prefix("https://").trim_prefix("http://").trim_prefix("wss://").trim_prefix("ws://").trim_suffix("/")
 	var scheme := "wss"
 	if host.begins_with("localhost") or host.begins_with("127."):
 		scheme = "ws"
 	if not host.contains(":") and (host == "localhost" or host.begins_with("127.")):
 		host += ":8081"
-	var path := ""
-	if OS.has_feature("web"):
-		var web_host = JavaScriptBridge.eval("window.location.host")
-		var web_proto = JavaScriptBridge.eval("window.location.protocol")
-		var web_path = String(JavaScriptBridge.eval("window.location.pathname"))
-		var backend = String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('backend') || ''")).to_lower()
-		var qa_colyseus = String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('qa_colyseus') || ''"))
-		if web_host != null and not String(web_host).is_empty():
-			host = String(web_host)
-			scheme = "wss" if String(web_proto) == "https:" else "ws"
-			if web_path.begins_with("/colyseus") or backend in ["colyseus", "qa_colyseus"] or qa_colyseus == "1":
-				path = "/colyseus"
-	return "%s://%s%s" % [scheme, host, path]
+	return "%s://%s%s" % [scheme, host, "" if scheme == "ws" else "/colyseus"]
 
 func _join_lobby() -> void:
 	if _stopping:

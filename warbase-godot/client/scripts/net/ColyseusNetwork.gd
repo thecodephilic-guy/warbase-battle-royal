@@ -131,22 +131,9 @@ func connect_to(username: String, room_name: String, host: String, reservation: 
 	_last_lifecycle_event = "connecting"
 	_last_steps_due = 0
 	_max_steps_due = 0
-	var scheme := "wss"
-	if host.begins_with("localhost") or host.begins_with("127."):
-		scheme = "ws"
-	var clean_host := host.trim_prefix("https://").trim_prefix("http://").trim_prefix("wss://").trim_prefix("ws://").trim_suffix("/")
-	var endpoint := "%s://%s" % [scheme, clean_host]
-	if not clean_host.contains(":") and (clean_host == "localhost" or clean_host.begins_with("127.")):
-		endpoint += ":8081"
+	var endpoint := GameState.colyseus_ws_endpoint(host)
 	if OS.has_feature("web"):
-		var web_host = JavaScriptBridge.eval("window.location.host")
-		var web_proto = JavaScriptBridge.eval("window.location.protocol")
-		var web_path = JavaScriptBridge.eval("window.location.pathname")
-		var web_backend = String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('backend') || ''")).to_lower()
-		var web_qa_colyseus = String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('qa_colyseus') || ''"))
-		if web_host != null and not String(web_host).is_empty():
-			var base_path := "/colyseus" if String(web_path).begins_with("/colyseus") or web_backend in ["colyseus", "qa_colyseus"] or web_qa_colyseus == "1" else ""
-			endpoint = "%s://%s%s" % ["wss" if String(web_proto) == "https:" else "ws", String(web_host), base_path]
+		endpoint = GameState.colyseus_ws_endpoint()
 	_admission_endpoint = AdmissionSession.canonical_endpoint(endpoint)
 	_admission_token = ""
 	client = Colyseus.Client.new(endpoint)

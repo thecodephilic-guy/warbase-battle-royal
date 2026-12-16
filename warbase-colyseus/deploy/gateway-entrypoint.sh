@@ -30,20 +30,28 @@ health_port_num=$(printf '%s' "$health_port" | sed 's/^0*//')
 [ "$health_port_num" -ge 1 ] && [ "$health_port_num" -le 65535 ] || fail 'WARBASE_GATEWAY_HEALTH_PORT has an invalid port.'
 [ "$health_port_num" = "$listen_port_num" ] || fail 'WARBASE_GATEWAY_HEALTH_PORT must match WARBASE_GATEWAY_LISTEN.'
 
+validate_host_port() {
+  var_name="$1"
+  value="$2"
+  case "$value" in
+    ''|*[!A-Za-z0-9.:-]*|*:*:*) fail "$var_name must be a host or IPv4 address and port." ;;
+  esac
+  hp_host=${value%%:*}
+  hp_port=${value##*:}
+  [ "$hp_host" != "$value" ] || fail "$var_name must include a port."
+  case "$hp_port" in
+    ''|*[!0-9]*) fail "$var_name has an invalid port." ;;
+  esac
+  [ "${#hp_port}" -le 5 ] || fail "$var_name has an invalid port."
+  hp_port_num=$(printf '%s' "$hp_port" | sed 's/^0*//')
+  [ -n "$hp_port_num" ] || fail "$var_name has an invalid port."
+  [ "$hp_port_num" -ge 1 ] && [ "$hp_port_num" -le 65535 ] || fail "$var_name has an invalid port."
+}
+
 upstream="${WARBASE_COMBAT_UPSTREAM:-100.107.118.10:8082}"
-case "$upstream" in
-  ''|*[!A-Za-z0-9.:-]*|*:*:*) fail 'WARBASE_COMBAT_UPSTREAM must be a host or IPv4 address and port.' ;;
-esac
-upstream_host=${upstream%%:*}
-upstream_port=${upstream##*:}
-[ "$upstream_host" != "$upstream" ] || fail 'WARBASE_COMBAT_UPSTREAM must include a port.'
-case "$upstream_port" in
-  ''|*[!0-9]*) fail 'WARBASE_COMBAT_UPSTREAM has an invalid port.' ;;
-esac
-[ "${#upstream_port}" -le 5 ] || fail 'WARBASE_COMBAT_UPSTREAM has an invalid port.'
-upstream_port_num=$(printf '%s' "$upstream_port" | sed 's/^0*//')
-[ -n "$upstream_port_num" ] || fail 'WARBASE_COMBAT_UPSTREAM has an invalid port.'
-[ "$upstream_port_num" -ge 1 ] && [ "$upstream_port_num" -le 65535 ] || fail 'WARBASE_COMBAT_UPSTREAM has an invalid port.'
+validate_host_port WARBASE_COMBAT_UPSTREAM "$upstream"
+web_upstream="${WARBASE_WEB_UPSTREAM:-$upstream}"
+validate_host_port WARBASE_WEB_UPSTREAM "$web_upstream"
 
 secret_file="${WARBASE_GATEWAY_TOKEN_FILE:-/run/secrets/gateway/token}"
 [ -r "$secret_file" ] || fail 'gateway token secret file is unavailable.'
@@ -67,9 +75,10 @@ destination=/etc/nginx/conf.d/default.conf
 [ -r "$template" ] || fail 'gateway configuration template is unavailable.'
 WARBASE_GATEWAY_LISTEN="$listen" \
 WARBASE_COMBAT_UPSTREAM="$upstream" \
+WARBASE_WEB_UPSTREAM="$web_upstream" \
 WARBASE_GATEWAY_TOKEN="$gateway_token" \
 WARBASE_TUNNEL_TRUST_CIDR="$trusted_tunnel" \
-  envsubst '${WARBASE_GATEWAY_LISTEN} ${WARBASE_COMBAT_UPSTREAM} ${WARBASE_GATEWAY_TOKEN} ${WARBASE_TUNNEL_TRUST_CIDR}' < "$template" > "$destination"
+  envsubst '${WARBASE_GATEWAY_LISTEN} ${WARBASE_COMBAT_UPSTREAM} ${WARBASE_WEB_UPSTREAM} ${WARBASE_GATEWAY_TOKEN} ${WARBASE_TUNNEL_TRUST_CIDR}' < "$template" > "$destination"
 chmod 600 "$destination"
 unset gateway_token
 

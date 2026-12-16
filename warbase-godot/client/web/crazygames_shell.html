@@ -120,10 +120,36 @@ body {
 	document.addEventListener('dragstart', function (event) {
 		event.preventDefault();
 	});
+	window.addEventListener('keydown', function (event) {
+		const tag = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : '';
+		if (tag === 'input' || tag === 'textarea') return;
+		if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' '].includes(event.key) || event.code === 'Space') {
+			event.preventDefault();
+		}
+	}, { passive: false });
 
+	const queryParams = new URLSearchParams(window.location.search || '');
 	let sdkReadyPromise = null;
 	let loadingStarted = false;
 	let loadingStopped = false;
+	let settingsListener = null;
+	let settingsCallback = null;
+	let cachedSettings = {
+		muteAudio: queryParams.get('muteAudio') === 'true',
+		disableChat: queryParams.get('disableChat') === 'true',
+	};
+	let cachedInvite = {
+		roomId: (queryParams.get('roomId') || '').trim(),
+		map: (queryParams.get('map') || '').trim(),
+	};
+
+	function emitSettings() {
+		if (settingsCallback) {
+			try {
+				settingsCallback(Boolean(cachedSettings.muteAudio), Boolean(cachedSettings.disableChat));
+			} catch (_) {}
+		}
+	}
 
 	async function getSdk() {
 		if (!window.CrazyGames || !window.CrazyGames.SDK) {
@@ -131,15 +157,79 @@ body {
 		}
 		if (!sdkReadyPromise) {
 			sdkReadyPromise = window.CrazyGames.SDK.init()
-				.then(() => window.CrazyGames.SDK)
+				.then(() => {
+					const sdk = window.CrazyGames.SDK;
+					if (sdk && sdk.game) {
+						if (sdk.game.settings) {
+							cachedSettings = {
+								muteAudio: Boolean(sdk.game.settings.muteAudio || cachedSettings.muteAudio),
+								disableChat: Boolean(sdk.game.settings.disableChat || cachedSettings.disableChat),
+							};
+							emitSettings();
+						}
+						if (typeof sdk.game.addSettingsChangeListener === 'function' && !settingsListener) {
+							settingsListener = function (newSettings) {
+								if (!newSettings) return;
+								cachedSettings = {
+									muteAudio: Boolean(newSettings.muteAudio),
+									disableChat: Boolean(newSettings.disableChat),
+								};
+								emitSettings();
+							};
+							sdk.game.addSettingsChangeListener(settingsListener);
+						}
+					}
+					return sdk;
+				})
 				.catch(() => null);
 		}
 		return sdkReadyPromise;
 	}
 
+	window.addEventListener('beforeunload', function () {
+		if (settingsListener && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.game &&
+			typeof window.CrazyGames.SDK.game.removeSettingsChangeListener === 'function') {
+			try {
+				window.CrazyGames.SDK.game.removeSettingsChangeListener(settingsListener);
+			} catch (_) {}
+		}
+	});
+
 	window._warbaseCrazy = {
 		isAvailable: function () {
 			return Boolean(window.CrazyGames && window.CrazyGames.SDK);
+		},
+		getSettings: function () {
+			return cachedSettings;
+		},
+		setSettingsCallback: function (onSettings) {
+			settingsCallback = onSettings;
+			emitSettings();
+			getSdk().then(() => emitSettings());
+		},
+		loadInviteParams: function (onInvite) {
+			if (cachedInvite.roomId && onInvite) {
+				try { onInvite(cachedInvite.roomId, cachedInvite.map); } catch (_) {}
+			}
+			getSdk().then(async (sdk) => {
+				if (!sdk || !sdk.game || typeof sdk.game.getInviteParam !== 'function') return;
+				try {
+					const r = await sdk.game.getInviteParam('roomId');
+					const m = await sdk.game.getInviteParam('map');
+					const cleanRoom = String(r || cachedInvite.roomId || '').trim();
+					const cleanMap = String(m || cachedInvite.map || '').trim();
+					if (cleanRoom || cleanMap) {
+						cachedInvite = { roomId: cleanRoom, map: cleanMap };
+						if (onInvite) onInvite(cleanRoom, cleanMap);
+					}
+				} catch (_) {}
+			});
+		},
+		getInviteRoomId: function () {
+			return cachedInvite.roomId || '';
+		},
+		getInviteMap: function () {
+			return cachedInvite.map || '';
 		},
 		loadingStart: function () {
 			if (loadingStarted) return;
@@ -163,6 +253,13 @@ body {
 		gameplayStop: function () {
 			getSdk().then((sdk) => {
 				if (sdk && sdk.game) sdk.game.gameplayStop();
+			});
+		},
+		happytime: function () {
+			getSdk().then((sdk) => {
+				if (sdk && sdk.game && typeof sdk.game.happytime === 'function') {
+					try { sdk.game.happytime(); } catch (_) {}
+				}
 			});
 		},
 		requestAd: function (kind, onStarted, onFinished, onError) {
@@ -197,6 +294,40 @@ body {
 						isJoinable: Boolean(isJoinable),
 						inviteParams: roomId ? { roomId: String(roomId), map: String(mapName || '') } : {},
 					});
+				} catch (_) {}
+			});
+		},
+		inviteLink: function (roomId, mapName, onSuccess, onError) {
+			getSdk().then(async (sdk) => {
+				if (!sdk || !sdk.game || typeof sdk.game.inviteLink !== 'function') {
+					if (onError) onError('sdk_unavailable');
+					return;
+				}
+				try {
+					const params = { roomId: String(roomId || '') };
+					if (mapName) params.map = String(mapName);
+					const url = await sdk.game.inviteLink(params);
+					if (onSuccess) onSuccess(String(url || ''));
+				} catch (err) {
+					if (onError) onError(String(err && err.message ? err.message : err || 'invite_error'));
+				}
+			});
+		},
+		showInviteButton: function (roomId, mapName) {
+			getSdk().then((sdk) => {
+				if (!sdk || !sdk.game || typeof sdk.game.showInviteButton !== 'function') return;
+				try {
+					const params = { roomId: String(roomId || '') };
+					if (mapName) params.map = String(mapName);
+					sdk.game.showInviteButton(params);
+				} catch (_) {}
+			});
+		},
+		hideInviteButton: function () {
+			getSdk().then((sdk) => {
+				if (!sdk || !sdk.game || typeof sdk.game.hideInviteButton !== 'function') return;
+				try {
+					sdk.game.hideInviteButton();
 				} catch (_) {}
 			});
 		},

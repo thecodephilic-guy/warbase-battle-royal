@@ -329,3 +329,85 @@ func save_settings() -> void:
 	preferences.set_value("graphics", "target_fps", target_fps)
 	preferences.set_value("audio", "sfx", Audio.sfx_volume)
 	preferences.save("user://settings.cfg")
+
+
+static func resolve_web_backend(
+	web_hostname: String,
+	web_host: String,
+	web_proto: String,
+	web_path: String,
+	query_host: String = "",
+	query_backend: String = "",
+	query_qa_colyseus: String = ""
+) -> Dictionary:
+	var clean_q := query_host.strip_edges()
+	if not clean_q.is_empty():
+		var q_host := clean_q.trim_prefix("https://").trim_prefix("http://").trim_prefix("wss://").trim_prefix("ws://").trim_suffix("/")
+		var q_local := q_host.begins_with("localhost") or q_host.begins_with("127.") or q_host.begins_with("[::1]")
+		return {
+			"host": q_host,
+			"http_scheme": "http" if q_local else "https",
+			"ws_scheme": "ws" if q_local else "wss",
+			"colyseus_path": "/colyseus" if not q_local else "",
+		}
+	var lower_name := web_hostname.strip_edges().to_lower()
+	var is_loopback := lower_name == "localhost" or lower_name == "127.0.0.1" or lower_name == "::1"
+	var self_hosted := (
+		lower_name == "war.vaidik.blog"
+		or lower_name.ends_with(".vaidik.blog")
+		or (is_loopback and (web_host.ends_with(":8081") or web_path.begins_with("/colyseus")))
+	)
+	if self_hosted and not web_host.strip_edges().is_empty():
+		var https_proto := web_proto == "https:"
+		var use_prefix := (not is_loopback) or web_path.begins_with("/colyseus") or query_backend in ["colyseus", "qa_colyseus"] or query_qa_colyseus == "1"
+		return {
+			"host": web_host.strip_edges(),
+			"http_scheme": "https" if https_proto else "http",
+			"ws_scheme": "wss" if https_proto else "ws",
+			"colyseus_path": "/colyseus" if use_prefix else "",
+		}
+	return {
+		"host": "war.vaidik.blog",
+		"http_scheme": "https",
+		"ws_scheme": "wss",
+		"colyseus_path": "/colyseus",
+	}
+
+
+static func current_web_backend() -> Dictionary:
+	if not OS.has_feature("web") or not Engine.has_singleton("JavaScriptBridge"):
+		return {}
+	return resolve_web_backend(
+		String(JavaScriptBridge.eval("window.location.hostname || ''")),
+		String(JavaScriptBridge.eval("window.location.host || ''")),
+		String(JavaScriptBridge.eval("window.location.protocol || 'https:'")),
+		String(JavaScriptBridge.eval("window.location.pathname || '/'")),
+		String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('host') || ''")),
+		String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('backend') || ''")).to_lower(),
+		String(JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('qa_colyseus') || ''"))
+	)
+
+
+func colyseus_ws_endpoint(host_override: String = "") -> String:
+	if OS.has_feature("web") and host_override.strip_edges().is_empty():
+		var cfg := current_web_backend()
+		if not cfg.is_empty():
+			return "%s://%s%s" % [cfg["ws_scheme"], cfg["host"], cfg["colyseus_path"]]
+	var raw_host := host_override if not host_override.strip_edges().is_empty() else server_host
+	var clean := raw_host.trim_prefix("https://").trim_prefix("http://").trim_prefix("wss://").trim_prefix("ws://").trim_suffix("/")
+	var is_local := clean.begins_with("localhost") or clean.begins_with("127.")
+	var scheme := "ws" if is_local else "wss"
+	if is_local and not clean.contains(":"):
+		clean += ":8081"
+	var path := "" if (is_local or clean.contains("/")) else "/colyseus"
+	if OS.has_feature("web"):
+		var cfg := current_web_backend()
+		if not cfg.is_empty() and clean == String(cfg.get("host", "")):
+			return "%s://%s%s" % [cfg["ws_scheme"], cfg["host"], cfg["colyseus_path"]]
+	return "%s://%s%s" % [scheme, clean, path]
+
+
+func colyseus_http_url(api_path: String, host_override: String = "") -> String:
+	var ws_base := colyseus_ws_endpoint(host_override)
+	var http_base := ws_base.replacen("wss://", "https://").replacen("ws://", "http://")
+	return http_base.trim_suffix("/") + api_path

@@ -1,0 +1,24 @@
+services:
+  warbase-web:
+    image: ${WARBASE_WEB_IMAGE:-warbase-web:latest}
+    build:
+      context: ../..
+      dockerfile: warbase-godot/deploy/Dockerfile.web
+    container_name: warbase-web
+    restart: unless-stopped
+    ports:
+      - "${WARBASE_WEB_BIND_IP:-127.0.0.1}:${WARBASE_WEB_PORT:-8083}:8080"
+    networks:
+      warbase_server_default:
+        aliases:
+          - warbase-web
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/index.html || exit 1"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+
+networks:
+  warbase_server_default:
+    external: true
